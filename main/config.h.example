@@ -464,7 +464,7 @@
 //
 // Any event opens an incident: a 3 s siren on the buzzer, then the siren
 // again every ALARM_REMIND_S (60..3600) until it is acknowledged on the panel
-// (hold the button) or the dashboard. An acknowledged incident closes after
+// (tap ACKNOWLEDGE) or the dashboard. An acknowledged incident closes after
 // ALARM_QUIET_S without events, or at once on Re-arm; a new source re-alarms
 // immediately.
 #define DISPLAY_TZ                  "UTC0"

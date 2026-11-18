@@ -23,6 +23,7 @@
 #   storage/oui.c           - MAC vendor database on the microSD card (tools/make_oui.py)
 #   storage/crash.c         - panic record in RTC memory, reported on the next boot
 #   wifi_roam.c             - re-roam to a stronger AP on a weak link
+#   wifi_forensics.c        - deauth frames against the AP's beacons (signal, sequence, reason)
 #   admin/admin_panel.c     — port 9999, HTTP dashboard       (Core 1)
 #   admin/telegram.c        — HTTPS alert sender              (Core 1)
 #   admin/pihole.c          - optional Pi-hole v6 client, read only (Core 1)
@@ -128,6 +129,7 @@ idf_component_register(
         "storage/crash.c"
         "admin/api_crash.c"
         "wifi_roam.c"
+        "wifi_forensics.c"
 
     INCLUDE_DIRS
         "."            # config.h, wifi_manager.h

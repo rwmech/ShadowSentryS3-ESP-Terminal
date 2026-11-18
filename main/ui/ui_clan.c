@@ -237,16 +237,13 @@ static const lv_font_t *fit_font(char *s, const lv_font_t *big, lv_coord_t ls_bi
 // PENT   square left, pointed right (the nav buttons)
 // Convex, so lv_draw_polygon draws them in one pass with the gradient. The
 // edge is lv_draw_line around it; a glow is a wider, faint line under the
-// fill. With fill set (a child whose width the hold animation grows), the
-// part of the shape left of the fill's width is drawn again in fill_col.
+// fill.
 
 enum { SH_HEX_H, SH_HEX_V, SH_PENT };
 typedef struct {
     uint8_t    kind;
     lv_coord_t cut, edge_w;                     // screen px
     uint32_t   top, bot, edge, glow;            // glow 0: none
-    lv_obj_t  *fill;
-    uint32_t   fill_col;
 } shape_t;
 #define SHAPES 16
 EXT_RAM_BSS_ATTR static shape_t s_shp[SHAPES];
@@ -319,20 +316,6 @@ static void shape_cb(lv_event_t *e)
     r.bg_grad.stops[1].color = bot;
     r.bg_grad.stops[1].frac = 255;
     lv_draw_polygon(dc, &r, p, (uint16_t)n);
-    lv_coord_t fw = s->fill ? lv_obj_get_width(s->fill) : 0;
-    if (fw > 0) {                               // the hold fill: the shape again, clipped to its width
-        lv_area_t f = { a.x1, a.y1, (lv_coord_t)(a.x1 + fw - 1), a.y2 }, clip;
-        const lv_area_t *old = dc->clip_area;
-        if (_lv_area_intersect(&clip, old, &f)) {
-            lv_draw_rect_dsc_t fr;
-            lv_draw_rect_dsc_init(&fr);
-            fr.bg_color = lv_color_hex(s->fill_col);
-            fr.bg_opa = 170;
-            dc->clip_area = &clip;
-            lv_draw_polygon(dc, &fr, p, (uint16_t)n);
-            dc->clip_area = old;
-        }
-    }
     shape_edges(dc, p, n, lv_color_hex(s->edge), s->edge_w, LV_OPA_COVER);
 }
 
@@ -1340,9 +1323,9 @@ static void info_refresh(bool force)
 //   y  76       code and name (20 px), y 104 the source (14 px gold), y 124
 //               the headline's detail (12 px dim), y 142 events, open for,
 //               the other codes seen (12 px dim): ui.c fills them
-//   y 196..247  RED: ACKNOWLEDGE (hold 2 s, gold fill) x 4, IGNORE ERROR
-//               x 160, IGNORE DEVICE x 316, 152 wide; YELLOW: the two
-//               ignores, 230 wide
+//   y 196..247  ACKNOWLEDGE (RED, red) or RESOLVE (YELLOW, gold edge) x 4,
+//               IGNORE ERROR x 160, IGNORE DEVICE x 316, 152 wide; a tap
+//               each, no hold (Rob, 2026-11-18: the panel is his alone)
 // Motion: the header's glow strips breathe (fast_cb), nothing else.
 
 #define AL_BTN_Y    196
@@ -1351,7 +1334,7 @@ static void info_refresh(bool force)
 #define AL_TXT_W    464
 
 EXT_RAM_BSS_ATTR static clan_alert_t s_al;
-EXT_RAM_BSS_ATTR static shape_t  *s_threat_shp;
+EXT_RAM_BSS_ATTR static shape_t  *s_threat_shp, *s_ack_shp;
 EXT_RAM_BSS_ATTR static lv_obj_t *s_threat, *s_threat_lbl, *s_threat_dia[4];
 EXT_RAM_BSS_ATTR static icon_t   *s_threat_ic[4];
 
@@ -1392,11 +1375,7 @@ static void build_alert(void)
     s_al.src  = alert_label(F14, C_GOLD, 104);
     s_al.head = alert_label(F12, C_DIM, 124);
     s_al.stat = alert_label(F12, C_DIM, 142);
-    shape_t *as;
-    s_al.ack = alert_btn("ACKNOWLEDGE", true, &as, &s_al.ack_lbl);
-    s_al.ack_fill = area_px(s_al.ack, 0, 0, 0, UI_SH(AL_BTN_Y, AL_BTN_H));
-    as->fill = s_al.ack_fill;                   // the shape draws the hold's progress
-    as->fill_col = C_GOLD;
+    s_al.ack = alert_btn("ACKNOWLEDGE", true, &s_ack_shp, &s_al.ack_lbl);
     s_al.ign_err = alert_btn("IGNORE ERROR", false, NULL, NULL);
     s_al.ign_dev = alert_btn("IGNORE DEVICE", false, NULL, NULL);
 }
@@ -1424,15 +1403,14 @@ lv_coord_t clan_alert_layout(alarm_cond_t c, bool dev)
     set_text(s_threat_lbl, red ? "HOSTILE CONTACT" : "CAUTION");
     lv_obj_center(s_threat_lbl);
     for (int k = 0; k < 4; k++) icon_set(s_threat_dia[k], s_threat_ic[k], IC_DIA, col);
-    if (red) {
-        al_place(s_al.ack, 4, 152);
-        al_place(s_al.ign_err, 160, 152);
-        al_place(s_al.ign_dev, 316, 152);
-    } else {
-        show(s_al.ack, false);
-        al_place(s_al.ign_err, 4, 230);
-        al_place(s_al.ign_dev, 238, 230);
-    }
+    // One action button: ACKNOWLEDGE in RED, RESOLVE in YELLOW (ui.c sets its text).
+    s_ack_shp->top  = red ? C_RED : C_BTN1;
+    s_ack_shp->bot  = red ? 0x6b0d10 : C_BTN2;
+    s_ack_shp->edge = red ? C_GLOW : C_GOLD;
+    lv_obj_invalidate(s_al.ack);
+    al_place(s_al.ack, 4, 152);
+    al_place(s_al.ign_err, 160, 152);
+    al_place(s_al.ign_dev, 316, 152);
     show(s_al.ign_dev, dev);
     return (lv_coord_t)(UI_SY(MAIN_Y) + UI_SY(AL_BTN_Y));
 }

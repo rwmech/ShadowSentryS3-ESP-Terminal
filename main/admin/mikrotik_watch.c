@@ -45,11 +45,16 @@ static const char *TAG = "RTRWATCH";
 #define MW_EV_STACK      4096        // log_store_append and its listeners, internal
 #define MW_COMBOS        32          // user, address, service seen logging in
 #define MW_FAIL_BURST    3           // login failures in one check that make an event
+// Check layout revision, kept in the baseline blob. A check whose rev is above
+// the stored one learns its baseline again from its first read after the
+// update, silently, instead of reporting its own reshaping as a router
+// change. 2: services skip RouterOS's connection rows.
+#define MW_REV           2
 
 // ── Checks ────────────────────────────────────────────────────────────────────
 
 enum { K_LIST, K_SINGLE, K_LOG, K_ACTIVE };
-enum { F_NONE, F_TUNNEL };
+enum { F_NONE, F_TUNNEL, F_SERVICE };
 
 typedef void (*finder_t)(const mikrotik_row_t *r, char *out, size_t len);
 
@@ -64,6 +69,7 @@ typedef struct {
     const char *key, *title, *code, *path, *noun, *name_key, *by_key;
     uint8_t     kind, filter;
     finder_t    find;
+    uint8_t     rev;            // layout revision, see MW_REV; 0 = unchanged since 1
 } check_t;
 
 // Field names from the RouterOS 7.24/7.25 CLI reference; a field a router
@@ -72,54 +78,54 @@ typedef struct {
 static const check_t CHECKS[] = {
     { "scheduler", "Router scheduler", "55-01",
       "/system/scheduler?.proplist=.id,name,on-event,start-date,start-time,interval,owner,policy,disabled",
-      "scheduler entry", "name", "owner", K_LIST, F_NONE, find_scheduler },
+      "scheduler entry", "name", "owner", K_LIST, F_NONE, find_scheduler, 0 },
     { "script", "Router script", "55-01",
       "/system/script?.proplist=.id,name,owner,policy,dont-require-permissions,source",
-      "script", "name", "owner", K_LIST, F_NONE, NULL },
+      "script", "name", "owner", K_LIST, F_NONE, NULL, 0 },
     { "user", "Router users", "55-02", "/user?.proplist=.id,name,group,address,disabled",
-      "user", "name", NULL, K_LIST, F_NONE, find_user },
+      "user", "name", NULL, K_LIST, F_NONE, find_user, 0 },
     { "group", "Router user groups", "55-02", "/user/group?.proplist=.id,name,policy",
-      "user group", "name", NULL, K_LIST, F_NONE, NULL },
+      "user group", "name", NULL, K_LIST, F_NONE, NULL, 0 },
     { "ssh_keys", "Router SSH keys", "55-02", "/user/ssh-keys?.proplist=.id,user,key-type,bits,info,key-owner",
-      "SSH key", "user", NULL, K_LIST, F_NONE, NULL },
+      "SSH key", "user", NULL, K_LIST, F_NONE, NULL, 0 },
     { "socks", "Router SOCKS", "55-03", "/ip/socks?.proplist=enabled,port,version,auth-method",
-      "SOCKS server", NULL, NULL, K_SINGLE, F_NONE, find_enabled },
+      "SOCKS server", NULL, NULL, K_SINGLE, F_NONE, find_enabled, 0 },
     { "proxy", "Router web proxy", "55-03", "/ip/proxy?.proplist=enabled,port,parent-proxy",
-      "web proxy", NULL, NULL, K_SINGLE, F_NONE, find_enabled },
+      "web proxy", NULL, NULL, K_SINGLE, F_NONE, find_enabled, 0 },
     { "nat", "Router NAT", "55-04",
       "/ip/firewall/nat?.proplist=.id,chain,action,protocol,src-address,dst-address,dst-port,in-interface,"
       "to-addresses,to-ports,disabled,dynamic,comment",
-      "NAT rule", "comment", NULL, K_LIST, F_NONE, find_nat },
+      "NAT rule", "comment", NULL, K_LIST, F_NONE, find_nat, 0 },
     { "service", "Router services", "55-05",
-      "/ip/service?.proplist=.id,name,port,address,available-from,disabled,certificate,tls-version",
-      "service", "name", NULL, K_LIST, F_NONE, find_service },
+      "/ip/service?.proplist=.id,name,port,address,available-from,disabled,certificate,tls-version,dynamic,connection",
+      "service", "name", NULL, K_LIST, F_SERVICE, find_service, 2 },
     { "filter", "Router firewall input", "55-06",
       "/ip/firewall/filter?chain=input&.proplist=.id,chain,action,protocol,src-address,src-address-list,dst-port,"
       "in-interface,in-interface-list,connection-state,disabled,dynamic,comment",
-      "input rule", "comment", NULL, K_LIST, F_NONE, NULL },
+      "input rule", "comment", NULL, K_LIST, F_NONE, NULL, 0 },
     { "dns", "Router DNS", "55-07", "/ip/dns?.proplist=servers,allow-remote-requests,use-doh-server,verify-doh-cert",
-      "DNS settings", NULL, NULL, K_SINGLE, F_NONE, find_dns },
+      "DNS settings", NULL, NULL, K_SINGLE, F_NONE, find_dns, 0 },
     { "dns_static", "Router DNS static", "55-07",
       "/ip/dns/static?.proplist=.id,name,regexp,type,address,cname,forward-to,disabled,dynamic",
-      "static DNS entry", "name", NULL, K_LIST, F_NONE, NULL },
+      "static DNS entry", "name", NULL, K_LIST, F_NONE, NULL, 0 },
     { "tunnel", "Router tunnels", "55-08", "/interface?.proplist=.id,name,type,disabled,dynamic",
-      "tunnel interface", "name", NULL, K_LIST, F_TUNNEL, NULL },
+      "tunnel interface", "name", NULL, K_LIST, F_TUNNEL, NULL, 0 },
     { "logging", "Router logging", "55-09", "/system/logging?.proplist=.id,topics,action,prefix,disabled",
-      "logging rule", "topics", NULL, K_LIST, F_NONE, NULL },
+      "logging rule", "topics", NULL, K_LIST, F_NONE, NULL, 0 },
     { "log_action", "Router log actions", "55-09",
       "/system/logging/action?.proplist=.id,name,target,remote,remote-port,src-address,remote-log-format",
-      "logging action", "name", NULL, K_LIST, F_NONE, NULL },
+      "logging action", "name", NULL, K_LIST, F_NONE, NULL, 0 },
     { "login_log", "Router logins", "55-10", "/log?.proplist=.id,time,topics,message",
-      "login", NULL, NULL, K_LOG, F_NONE, NULL },
+      "login", NULL, NULL, K_LOG, F_NONE, NULL, 0 },
     { "active", "Router sessions", "55-10", "/user/active?.proplist=.id,name,address,via",
-      "session", NULL, NULL, K_ACTIVE, F_NONE, NULL },
+      "session", NULL, NULL, K_ACTIVE, F_NONE, NULL, 0 },
     { "package", "Router packages", "55-11", "/system/package?.proplist=.id,name,version,disabled",
-      "package", "name", NULL, K_LIST, F_NONE, NULL },
+      "package", "name", NULL, K_LIST, F_NONE, NULL, 0 },
     { "version", "Router version", "55-11", "/system/resource?.proplist=version",
-      "RouterOS version", NULL, NULL, K_SINGLE, F_NONE, NULL },
+      "RouterOS version", NULL, NULL, K_SINGLE, F_NONE, NULL, 0 },
     { "firmware", "Router firmware", "55-11",
       "/system/routerboard?.proplist=model,current-firmware,upgrade-firmware",
-      "RouterBOOT firmware", NULL, NULL, K_SINGLE, F_NONE, NULL },
+      "RouterBOOT firmware", NULL, NULL, K_SINGLE, F_NONE, NULL, 0 },
 };
 #define CHECK_N ((int)(sizeof(CHECKS) / sizeof(CHECKS[0])))
 
@@ -148,6 +154,7 @@ typedef struct {
     bool     truncated;         // more than MIKROTIK_WATCH_RECS records
     bool     have_digest;       // NVS holds the armed digest
     bool     digest_checked;    // compared with it once since boot
+    bool     relearn;           // the check changed in firmware: take the next read as its baseline
     uint16_t changes;           // records differing from the armed baseline
     uint16_t nvs_count;
     uint32_t nvs_digest;
@@ -160,6 +167,7 @@ typedef struct {
 typedef struct {
     uint32_t armed_at;
     uint8_t  n;
+    uint8_t  rev;               // MW_REV when saved; 0 in blobs from before it (was padding, saved zeroed)
     struct { uint32_t digest; uint16_t count; uint16_t _pad; } m[CHECK_N];
 } nvs_blob_t;
 
@@ -172,6 +180,7 @@ typedef struct {
     uint32_t log_last;          // highest log .id seen
     uint16_t fails;
     char     fail_msg[64];
+    bool     rev_save;          // a relearned baseline to write to NVS
     attack_log_t ev;
 } mw_t;
 
@@ -388,6 +397,17 @@ static bool snap_cb(void *ctx, const mikrotik_row_t *r)
     if (k->filter == F_TUNNEL && !tunnel_type(mikrotik_row_get(r, "type"))) return true;
     if (truthy(mikrotik_row_get(r, "dynamic"))) return true;    // UPnP rules, l2tp-in sessions: not configuration
     recset_t *s = &W->cur;
+    if (k->filter == F_SERVICE) {
+        // RouterOS 7.2x lists the open connections under /ip/service as more
+        // rows named after their service (the board's own REST login on www
+        // among them), coming and going between reads. The service names are
+        // fixed (none can be added), so the first row of a name is the
+        // service and the rest are not configuration.
+        if (truthy(mikrotik_row_get(r, "connection"))) return true;
+        char nm[sizeof(s->r[0].name)];
+        cut(nm, sizeof(nm), mikrotik_row_get(r, "name"));
+        for (int i = 0; i < s->n; i++) if (!strcmp(s->r[i].name, nm)) return true;
+    }
     if (s->n >= MIKROTIK_WATCH_RECS) { x->c->truncated = true; return true; }
     rec_t *o = &s->r[s->n++];
     memset(o, 0, sizeof(*o));
@@ -481,6 +501,22 @@ static void diff(const check_t *k, cstate_t *c, const mikrotik_row_t *single)
     int raised = 0, more = 0;
     char extra[64];
 
+    if (s_armed && c->relearn) {
+        // The check changed in firmware (MW_REV): this read is its baseline.
+        c->relearn = false;
+        *armed = *cur;
+        *seen = *cur;
+        c->nvs_digest = digest(cur);
+        c->nvs_count = cur->n;
+        c->have_digest = true;
+        c->digest_checked = true;
+        c->changes = 0;
+        c->state = CS_OK;
+        W->rev_save = true;
+        ESP_LOGW(TAG, "%s: baseline learned again (the check changed in this firmware), %u records",
+                 k->title, (unsigned)cur->n);
+        return;
+    }
     if (s_armed && !armed->valid && c->have_digest && !c->digest_checked) {
         c->digest_checked = true;
         // After a reboot: only the digest survived.
@@ -648,6 +684,7 @@ static void run_check(int i)
         c->hidden_source = x.saw_script && !x.saw_source;
         findings(c);
         if (s_arming) {
+            c->relearn = false;                 // armed now: nothing left to learn
             W->cur.valid = true;
             c->armed = W->cur;
             c->seen = W->cur;
@@ -684,12 +721,17 @@ void mikrotik_watch_load(void)
     nvs_handle_t h;
     if (nvs_open(MW_NVS_NS, NVS_READONLY, &h) == ESP_OK) {
         if (nvs_get_blob(h, MW_NVS_KEY, &b, &n) == ESP_OK && n == sizeof(b) && b.n == CHECK_N && b.armed_at) {
+            uint8_t rev = b.rev ? b.rev : 1;    // 0: armed before revisions
             s_armed = true;
             s_armed_at = b.armed_at;
             for (int i = 0; i < CHECK_N; i++) {
                 W->c[i].have_digest = true;
                 W->c[i].nvs_digest = b.m[i].digest;
                 W->c[i].nvs_count = b.m[i].count;
+                if (CHECKS[i].rev > rev) {
+                    W->c[i].relearn = true;
+                    ESP_LOGI(TAG, "%s changed in this firmware: its first read is the baseline", CHECKS[i].title);
+                }
             }
         }
         nvs_close(h);
@@ -715,12 +757,14 @@ bool mikrotik_watch_arm(void)
     return true;
 }
 
-static void arm_commit(void)
+// The digests and the layout revision to NVS; armed_at 0 = now (a new arming).
+static void blob_save(uint32_t armed_at)
 {
     nvs_blob_t b;
     memset(&b, 0, sizeof(b));
-    b.armed_at = (uint32_t)time(NULL);
+    b.armed_at = armed_at ? armed_at : (uint32_t)time(NULL);
     b.n = CHECK_N;
+    b.rev = MW_REV;
     if (lock(1000)) {
         for (int i = 0; i < CHECK_N; i++) {
             b.m[i].digest = W->c[i].nvs_digest;
@@ -732,6 +776,11 @@ static void arm_commit(void)
         xSemaphoreGive(s_lock);
     }
     mikrotik_nvs_save(MW_NVS_KEY, &b, sizeof(b));
+}
+
+static void arm_commit(void)
+{
+    blob_save(0);
     ESP_LOGW(TAG, "Router baseline armed");
 }
 
@@ -756,6 +805,12 @@ void mikrotik_watch_tick(void)
         run_check(i);
         W->c[i].due_s = now + MIKROTIK_POLL_S;
         s_last_check = (uint32_t)time(NULL);
+        bool pending = false;                   // a relearned baseline: kept once every check has its own
+        for (int j = 0; j < CHECK_N; j++) pending |= W->c[j].relearn;
+        if (W->rev_save && !pending) {
+            W->rev_save = false;
+            blob_save(s_armed_at);
+        }
         return;                                 // one request per tick
     }
 }

@@ -587,15 +587,21 @@ size_t describe_event(const attack_log_t *e, char *out, size_t len)
         else if (strstr(p, " claims "))  sb_fmt(&s, "%s claims two addresses", by);
         else                             sb_fmt(&s, "by %s", by);
         break;
-    case ATTACK_WIFI:
+    case ATTACK_WIFI: {
+        // The forensics' verdict, after "; " (wifi_forensics.c): "looks spoofed",
+        // or "reason 7, matches the AP".
+        char v[64] = "";
+        const char *semi = strstr(p, "; ");
+        if (semi) clean(v, sizeof(v), semi + 2, strlen(semi + 2));
         if (sscanf(p, "Deauth attack: %lu forced disconnect", &a) == 1) {
-            sb_fmt(&s, "%lu forced disconnect%s", a, a == 1 ? "" : "s");
+            sb_fmt(&s, "%lu forced disconnect%s%s%s", a, a == 1 ? "" : "s", v[0] ? ", " : "", v);
         } else if (sscanf(p, "Broadcast deauth flood: %lu frames", &a) == 1) {
-            sb_fmt(&s, "flood of %lu frames", a);
+            sb_fmt(&s, "flood of %lu frames%s%s", a, v[0] ? ", " : "", v);
         } else {
             sb_fmt(&s, "attack nearby");
         }
         break;
+    }
     case ATTACK_DISCOVERY:
         discovery_detail(&s, p);
         break;

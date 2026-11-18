@@ -45,7 +45,7 @@ void clan_style_msgbox(lv_obj_t *mb);
 // The alert view's widgets, for ui.c to fill and to attach the actions to.
 typedef struct {
     lv_obj_t *code, *src, *head, *stat;     // labels, centred, clipped at clan_alert_text_w()
-    lv_obj_t *ack, *ack_fill, *ack_lbl;     // ACKNOWLEDGE: the hold fill (width 0 to the button's)
+    lv_obj_t *ack, *ack_lbl;                // ACKNOWLEDGE in RED, RESOLVE in YELLOW
     lv_obj_t *ign_err, *ign_dev;
 } clan_alert_t;
 const clan_alert_t *clan_alert(void);

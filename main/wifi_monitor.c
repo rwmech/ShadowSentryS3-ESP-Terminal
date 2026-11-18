@@ -3,6 +3,7 @@
 #include "log_store.h"
 #include "telegram.h"
 #include "config.h"
+#include "wifi_forensics.h"   // fork: deauth frames against the AP's beacons
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include "esp_wifi.h"
@@ -65,6 +66,7 @@ static void promisc_cb(void *buf, wifi_promiscuous_pkt_type_t type)
     if (type != WIFI_PKT_MGMT || !buf) return;
 
     const wifi_promiscuous_pkt_t *pkt = (const wifi_promiscuous_pkt_t *)buf;
+    wifi_forensics_frame(pkt);                  // fork: beacons and deauths, constant time
     const uint8_t *f = pkt->payload;            // 802.11 frame
     uint8_t fc0 = f[0];
     if (((fc0 >> 2) & 0x3) != 0) return;        // not a management frame
@@ -116,6 +118,7 @@ void wifi_monitor_task(void *arg)
     vTaskDelete(NULL);
 #else
     // Only management frames reach the callback — keeps CPU cost negligible.
+    wifi_forensics_init();                      // fork: before frames arrive
     wifi_promiscuous_filter_t filter = { .filter_mask = WIFI_PROMIS_FILTER_MASK_MGMT };
     esp_wifi_set_promiscuous_filter(&filter);
     esp_wifi_set_promiscuous_rx_cb(promisc_cb);
@@ -139,6 +142,7 @@ void wifi_monitor_task(void *arg)
 
     while (1) {
         vTaskDelay(pdMS_TO_TICKS(WIFI_MON_WINDOW_MS));
+        wifi_forensics_service();               // fork: verdicts first, the alert below uses them
 
         // Signal 1 — broadcast deauth/disassoc frames sniffed this window.
         uint32_t count;
@@ -170,24 +174,28 @@ void wifi_monitor_task(void *arg)
             // Deauthed off the network — the strong signal. reason-code classified
             // in wifi_manager, so this is a forced drop, not a benign RF loss. Even
             // a single one can mean a handshake was just captured.
-            char detail[128];
-            snprintf(detail, sizeof(detail),
-                     "Deauth attack: %lu forced disconnect%s in %dms "
-                     "(station knocked off-air — handshake capture likely)",
-                     (unsigned long)dsum, dsum == 1 ? "" : "s", span_ms);
+            char detail[128], why[64];
             uint8_t unknown[6] = {0};            // attacker MAC not observable here
+            // Fork: the reason code and the frame's verdict (wifi_forensics.c).
+            if (!wifi_forensics_disconnect(span_ms + WIFI_MON_WINDOW_MS, why, sizeof(why)))
+                strlcpy(why, "station knocked off-air, handshake capture likely", sizeof(why));
+            snprintf(detail, sizeof(detail), "Deauth attack: %lu forced disconnect%s in %dms; %s",
+                     (unsigned long)dsum, dsum == 1 ? "" : "s", span_ms, why);
             raise_wifi_alert(unknown, detail);
             last_alert = now;
             memset(bring, 0, sizeof(bring));
             memset(dring, 0, sizeof(dring));
         } else if (bsum >= WIFI_MON_DEAUTH_THRESHOLD) {
             // Sniffed a broadcast deauth flood (e.g. an attack aimed elsewhere).
-            char src_s[WIFI_MAC_STR_LEN], bssid_s[WIFI_MAC_STR_LEN], detail[160];
+            char src_s[WIFI_MAC_STR_LEN], bssid_s[WIFI_MAC_STR_LEN], detail[160], why[24];
             wifi_manager_format_mac(src,   src_s,   sizeof(src_s));
             wifi_manager_format_mac(bssid, bssid_s, sizeof(bssid_s));
+            // Fork: the worst verdict on the transmitter's frames (wifi_forensics.c).
+            if (!wifi_forensics_verdict(src, span_ms + WIFI_MON_WINDOW_MS, why, sizeof(why)))
+                strlcpy(why, "frames not checked", sizeof(why));
             snprintf(detail, sizeof(detail),
-                     "Broadcast deauth flood: %lu frames/%dms from %s -> BSSID %s",
-                     (unsigned long)bsum, span_ms, src_s, bssid_s);
+                     "Broadcast deauth flood: %lu frames/%dms from %s -> BSSID %s; %s",
+                     (unsigned long)bsum, span_ms, src_s, bssid_s, why);
             raise_wifi_alert(src, detail);
             last_alert = now;
             memset(bring, 0, sizeof(bring));

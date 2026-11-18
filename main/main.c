@@ -99,7 +99,10 @@ static const char *TAG = "MAIN";
 #define STACK_GEOIP     5120
 //  wifimon: promiscuous setup + MAC format buffers + attack_log_t(240)
 //           + overhead (~1200)  → 3072 gives ~1.5 KB headroom
-#define STACK_WIFIMON   3072
+//           (752 B free measured on the board, 2026-11-03); fork: the deauth
+//           forensics' verdicts and card lines (wifi_forensics.c) run on it
+//           too, so 4096
+#define STACK_WIFIMON   4096
 //  adb    : session buffers (body, tx, cmd, out, streams) are in PSRAM; the
 //           stack holds attack_log_t(240) + vsnprintf in adb_event, the SPIFFS
 //           append under log_store_append, and the SHA-256 finish

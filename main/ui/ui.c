@@ -34,8 +34,6 @@ static const char *TAG = "UI";
 #define UI_TASK_PRIO    2
 #define UI_QUEUE_DEPTH  16
 #define UI_SEED_ROWS    200     // the whole flash ring, to count sources at boot
-#define HOLD_MS         2000    // ACKNOWLEDGE: a brush must not fire it
-#define HOLD_DRAIN_MS   250     // an early release empties a full fill in this time
 
 // Running light under the status bar: driven by an lv_timer on this task, so
 // it stops moving if the UI task or the display hangs. Moving means alive.
@@ -94,9 +92,6 @@ _Static_assert(sizeof(TYPE_NAME) / sizeof(TYPE_NAME[0]) == ATTACK_TYPE_COUNT, "T
 #define COL_EMB_BG     lv_color_black()
 #define COL_EMB_RED    lv_color_hex(0xe00000)
 #define COL_EMB_YELLOW lv_color_hex(0xf0b000)
-#define COL_FILL_ACK   lv_color_white()         // hold fill on the red ACKNOWLEDGE
-
-#define TXT_ACK     "ACKNOWLEDGE\n(hold 2 s)"
 
 // Layout
 //
@@ -110,13 +105,16 @@ _Static_assert(sizeof(TYPE_NAME) / sizeof(TYPE_NAME[0]) == ATTACK_TYPE_COUNT, "T
 //   y 163..257  the details (DET_*): code and name; source and vendor; the
 //               headline's detail, wrapped at words over up to 2 lines;
 //               count, first, last, how long open
-//   y 260..315  ACKNOWLEDGE (hold), IGNORE ERROR, IGNORE DEVICE
+//   y 260..315  ACKNOWLEDGE, IGNORE ERROR, IGNORE DEVICE
 // YELLOW (acknowledged, or a SEV2 incident):
 //   y   0..27   status bar
 //   y  30..149  the smaller emblem, "ALERT / CONDITION: YELLOW"
 //   y 152..246  the details
-//   y 250..299  IGNORE ERROR, IGNORE DEVICE
-//   y 303..318  "Resolve from the dashboard", with who acknowledged
+//   y 250..299  RESOLVE, IGNORE ERROR, IGNORE DEVICE
+//   y 303..318  who acknowledged, if anyone
+// Every button is a tap; ACKNOWLEDGE used to be a 2 s hold and RESOLVE was
+// dashboard only (Rob, 2026-11-18: the panel is his alone, and an alarm at
+// night must clear from it).
 #define STATUS_H        28
 
 #define RED_EMB_Y       0
@@ -139,22 +137,12 @@ _Static_assert(sizeof(TYPE_NAME) / sizeof(TYPE_NAME[0]) == ATTACK_TYPE_COUNT, "T
 // Status bar
 static lv_obj_t *s_bar, *s_net, *s_clock, *s_pill, *s_pill_lbl;
 
-// A hold-to-confirm button: a fill grows across it over HOLD_MS while held,
-// and done() runs when it reaches the end.
-typedef struct {
-    lv_obj_t *btn, *fill;
-    void    (*done)(void);
-    bool      holding;      // from press start until done, release or slide-off
-} hold_t;
-static hold_t s_h_ack;
-EXT_RAM_BSS_ATTR static hold_t s_h_lc_ack, s_h_cl_ack;   // LCARS, clan
-
 // The LCARS alert view, in lcars_alert_box() (content coordinates):
 //   y   0..111  the emblem
 //   y 114       code and name (20 px, c5), y 139 source (14 px, c2), y 158
 //               the headline's detail (12 px, c2)
 //   y 178..216  three cells: EVENTS, OPEN FOR, ALSO SEEN
-//   y 232..279  ACKNOWLEDGE (RED, hold), IGNORE ERROR, IGNORE DEVICE
+//   y 232..279  ACKNOWLEDGE (RED) or RESOLVE (YELLOW), IGNORE ERROR, IGNORE DEVICE
 #define LC_BTN_Y 232
 #define LC_BTN_H 48
 EXT_RAM_BSS_ATTR static lv_obj_t *s_lc_code, *s_lc_src, *s_lc_head, *s_lc_stat[3];
@@ -362,124 +350,55 @@ static void figures_cb(lv_timer_t *t)
     dash_refresh(false);
 }
 
-// ── Hold to confirm ───────────────────────────────────────────────────────────
+// ── Alert action ──────────────────────────────────────────────────────────────
 //
-// Press start (LV_EVENT_PRESSED) fires at once and starts the fill, an lv_anim
-// on this task that grows a child of the button from 0 to its full width over
-// HOLD_MS. Reaching the end runs done() and a confirm tone. Releasing, or
-// sliding off the button, before then drains the fill with no action. LVGL's
-// own long press is not used.
+// One button per alert view does the next step: ACKNOWLEDGE in RED (to
+// YELLOW), RESOLVE in YELLOW (to GREEN). A tap: the photo at the press start,
+// while the person is still at the glass (under the face light if
+// CAM_FLASH_ENABLE), the action on the click. user_data is the button's label.
+// The click acts only on the incident and condition the screen shows (the
+// alarm may be ahead of the UI queue), and not within ACTION_GUARD_MS of the
+// button changing meaning, so a double tap on ACKNOWLEDGE cannot resolve.
 
-static void hold_fill_exec(void *var, int32_t w)
-{
-    lv_obj_set_width(((hold_t *)var)->fill, (lv_coord_t)w);
-}
-
-static void hold_full_cb(lv_anim_t *a)
-{
-    hold_t *h = (hold_t *)a->var;
-    h->holding = false;
-    buzzer_chirp(BUZZER_CHIRP_ACK); // queued to the buzzer task, returns at once
-    h->done();
-}
-
-static void hold_begin(hold_t *h)
-{
-    lv_anim_del(h, NULL);
-    lv_obj_set_width(h->fill, 0);
-    h->holding = true;
-
-    lv_anim_t a;
-    lv_anim_init(&a);
-    lv_anim_set_var(&a, h);
-    lv_anim_set_exec_cb(&a, hold_fill_exec);
-    lv_anim_set_values(&a, 0, lv_obj_get_width(h->btn));
-    lv_anim_set_time(&a, HOLD_MS);
-    lv_anim_set_path_cb(&a, lv_anim_path_linear);
-    lv_anim_set_ready_cb(&a, hold_full_cb);
-    lv_anim_start(&a);
-}
-
-static void hold_cancel(hold_t *h)
-{
-    if (!h->holding) return;
-    h->holding = false;
-    lv_anim_del(h, NULL);
-
-    lv_coord_t w = lv_obj_get_width(h->fill), full = lv_obj_get_width(h->btn);
-    if (w <= 0 || full <= 0) return;
-    lv_anim_t a;
-    lv_anim_init(&a);
-    lv_anim_set_var(&a, h);
-    lv_anim_set_exec_cb(&a, hold_fill_exec);
-    lv_anim_set_values(&a, w, 0);
-    lv_anim_set_time(&a, (uint32_t)HOLD_DRAIN_MS * (uint32_t)w / (uint32_t)full);
-    lv_anim_set_path_cb(&a, lv_anim_path_ease_out);
-    lv_anim_start(&a);
-}
-
-// New incident state: no fill left over from a hold on the old one.
-static void hold_reset(hold_t *h)
-{
-    h->holding = false;
-    lv_anim_del(h, NULL);
-    lv_obj_set_width(h->fill, 0);
-}
-
-// PRESSING, RELEASED and PRESS_LOST on a hold button. LVGL keeps a pressed
-// button pressed while the finger slides off it (PRESS_LOCK), so check here.
-static void hold_track_cb(lv_event_t *ev)
-{
-    hold_t *h = (hold_t *)lv_event_get_user_data(ev);
-    if (lv_event_get_code(ev) == LV_EVENT_PRESSING) {
-        lv_point_t p;
-        lv_indev_t *in = lv_indev_get_act();
-        if (!h->holding || !in) return;
-        lv_indev_get_point(in, &p);
-        if (lv_obj_hit_test(h->btn, &p)) return;
-    }
-    hold_cancel(h);
-}
-
-static void ack_done(void)
-{
-    lv_label_set_text(s_b_ack_lbl, "Acknowledging...");
-    alarm_ack(ALARM_BY_PANEL);
-}
-
-static void lc_ack_done(void)
-{
-    lv_label_set_text(s_lc_ack_lbl, "ACKNOWLEDGING...");
-    alarm_ack(ALARM_BY_PANEL);
-}
-
-static void cl_ack_done(void)
-{
-    lv_label_set_text(clan_alert()->ack_lbl, "ACKNOWLEDGED");
-    alarm_ack(ALARM_BY_PANEL);
-}
+#define ACTION_GUARD_MS 1000
+EXT_RAM_BSS_ATTR static uint32_t s_action_at;   // lv_tick when the button last changed meaning
 
 static void lit_snap(const char *action);
 
-// ACKNOWLEDGE press start. The photo is taken here, while the person is
-// still at the glass (under the face light if CAM_FLASH_ENABLE); the hold
-// decides whether the action fires.
-static void ack_press_start_cb(lv_event_t *ev)
+static void action_press_cb(lv_event_t *ev)
 {
-    hold_begin((hold_t *)lv_event_get_user_data(ev));
-    lit_snap("ack");
+    (void)ev;
+    lit_snap(cond_of(&s_alarm) == ALARM_COND_RED ? "ack" : "resolve");
 }
 
-static void hold_attach(hold_t *h, lv_obj_t *btn, lv_obj_t *fill, void (*done)(void),
-                        lv_event_cb_t press_start)
+static void action_click_cb(lv_event_t *ev)
 {
-    h->btn = btn;
-    h->fill = fill;
-    h->done = done;
-    lv_obj_add_event_cb(btn, press_start, LV_EVENT_PRESSED, h);
-    lv_obj_add_event_cb(btn, hold_track_cb, LV_EVENT_PRESSING, h);
-    lv_obj_add_event_cb(btn, hold_track_cb, LV_EVENT_RELEASED, h);
-    lv_obj_add_event_cb(btn, hold_track_cb, LV_EVENT_PRESS_LOST, h);
+    lv_obj_t *lbl = (lv_obj_t *)lv_event_get_user_data(ev);
+    alarm_cond_t c = cond_of(&s_alarm);
+    if (c == ALARM_COND_GREEN) return;                  // the view is on its way out
+    if (lv_tick_elaps(s_action_at) < ACTION_GUARD_MS) return;
+    alarm_info_t now;
+    alarm_get(&now);
+    if (now.id != s_alarm.id || cond_of(&now) != c) {
+        ESP_LOGW(TAG, "%s dropped: the panel shows incident #%lu %s, the alarm is #%lu %s",
+                 c == ALARM_COND_RED ? "ACKNOWLEDGE" : "RESOLVE", (unsigned long)s_alarm.id, COND_NAME[c],
+                 (unsigned long)now.id, COND_NAME[cond_of(&now)]);
+        return;
+    }
+    buzzer_chirp(BUZZER_CHIRP_ACK);                     // queued to the buzzer task, returns at once
+    if (c == ALARM_COND_RED) {
+        lv_label_set_text(lbl, "ACKNOWLEDGING...");
+        alarm_ack(ALARM_BY_PANEL);
+    } else {
+        lv_label_set_text(lbl, "RESOLVING...");
+        alarm_resolve(ALARM_BY_PANEL);
+    }
+}
+
+static void action_attach(lv_obj_t *btn, lv_obj_t *lbl)
+{
+    lv_obj_add_event_cb(btn, action_press_cb, LV_EVENT_PRESSED, NULL);
+    lv_obj_add_event_cb(btn, action_click_cb, LV_EVENT_CLICKED, lbl);
 }
 
 static lv_obj_t *box(lv_obj_t *parent, lv_color_t bg);
@@ -1246,7 +1165,6 @@ static void refresh_age(void)
                              s_alarm.count == 1 ? "" : "S", buf);
             if (also[0] && n > 0 && n < (int)sizeof(st))
                 snprintf(st + n, sizeof(st) - (size_t)n, " | ALSO %s", also);
-            if (cond_of(&s_alarm) == ALARM_COND_YELLOW) strlcat(st, " | RESOLVE ON THE DASHBOARD", sizeof(st));
             lcars_upper(st);
             fit_words(st, UI_F12, clan_alert_text_w());
             set_text(clan_alert()->stat, st);
@@ -1297,15 +1215,11 @@ static void view_incident(alarm_cond_t c)
     lv_obj_set_pos(s_d_times, 6, y + DET_TIMES_DY);
     // Nothing to ignore a device by without its address or MAC.
     bool dev = s_alarm.src_ip || !mac_zero(s_alarm.src_mac);
-    if (red) {
-        place(s_b_ack, 4, RED_BTN_Y, 184, RED_BTN_H);
-        place(s_b_ign_err, 194, RED_BTN_Y, 138, RED_BTN_H);
-        place(s_b_ign_dev, 338, RED_BTN_Y, 138, RED_BTN_H);
-    } else {
-        show(s_b_ack, false);
-        place(s_b_ign_err, 4, YEL_BTN_Y, 232, YEL_BTN_H);
-        place(s_b_ign_dev, 244, YEL_BTN_Y, 232, YEL_BTN_H);
-    }
+    lv_coord_t by = red ? RED_BTN_Y : YEL_BTN_Y, bh = red ? RED_BTN_H : YEL_BTN_H;
+    lv_obj_set_style_bg_color(s_b_ack, red ? COL_RED : COL_GREEN, 0);
+    place(s_b_ack, 4, by, 184, bh);
+    place(s_b_ign_err, 194, by, 138, bh);
+    place(s_b_ign_dev, 338, by, 138, bh);
     show(s_b_ign_dev, dev);
     show(s_note, !red);
 }
@@ -1337,15 +1251,10 @@ static void view_lcars_alert(alarm_cond_t c)
     show(s_emb_lc_red.root, red);
     show(s_emb_lc_yel.root, !red);
     bool dev = s_alarm.src_ip || !mac_zero(s_alarm.src_mac);
-    if (red) {
-        place_lc(s_lc_ack, 0, LC_BTN_Y, 132, LC_BTN_H);
-        place_lc(s_lc_ign_err, 138, LC_BTN_Y, 126, LC_BTN_H);
-        place_lc(s_lc_ign_dev, 270, LC_BTN_Y, 130, LC_BTN_H);
-    } else {
-        show(s_lc_ack, false);
-        place_lc(s_lc_ign_err, 0, LC_BTN_Y, 126, LC_BTN_H);
-        place_lc(s_lc_ign_dev, 132, LC_BTN_Y, 130, LC_BTN_H);
-    }
+    lv_obj_set_style_bg_color(s_lc_ack, lv_color_hex(red ? LCARS_PAL->accent : LCARS_PAL->c5), 0);
+    place_lc(s_lc_ack, 0, LC_BTN_Y, 132, LC_BTN_H);
+    place_lc(s_lc_ign_err, 138, LC_BTN_Y, 126, LC_BTN_H);
+    place_lc(s_lc_ign_dev, 270, LC_BTN_Y, 130, LC_BTN_H);
     show(s_lc_ign_dev, dev);
     s_btn_y = UI_SY(LCARS_CONTENT_Y + LC_BTN_Y);
 }
@@ -1449,7 +1358,7 @@ static void log_view(alarm_cond_t c)
     if (c != ALARM_COND_GREEN && s_style_cl) {
         ESP_LOGI(TAG, "UI state: %s #%lu, clan, banner %s, buttons %s%s, nav hidden", COND_NAME[c],
                  (unsigned long)s_alarm.id, c == ALARM_COND_RED ? "HOSTILE CONTACT" : "CAUTION",
-                 c == ALARM_COND_RED ? "ACKNOWLEDGE, IGNORE ERROR" : "IGNORE ERROR",
+                 c == ALARM_COND_RED ? "ACKNOWLEDGE, IGNORE ERROR" : "RESOLVE, IGNORE ERROR",
                  lv_obj_has_flag(clan_alert()->ign_dev, LV_OBJ_FLAG_HIDDEN) ? "" : ", IGNORE DEVICE");
         return;
     }
@@ -1458,7 +1367,7 @@ static void log_view(alarm_cond_t c)
         lv_obj_get_coords(s_emb->root, &e);
         ESP_LOGI(TAG, "UI state: %s #%lu, LCARS, emblem y %d..%d, buttons %s%s, rail hidden",
                  COND_NAME[c], (unsigned long)s_alarm.id, e.y1, e.y2,
-                 c == ALARM_COND_RED ? "ACKNOWLEDGE, IGNORE ERROR" : "IGNORE ERROR",
+                 c == ALARM_COND_RED ? "ACKNOWLEDGE, IGNORE ERROR" : "RESOLVE, IGNORE ERROR",
                  lv_obj_has_flag(s_lc_ign_dev, LV_OBJ_FLAG_HIDDEN) ? "" : ", IGNORE DEVICE");
         return;
     }
@@ -1481,7 +1390,7 @@ static void log_view(alarm_cond_t c)
     lv_obj_get_coords(s_emb->root, &e);
     ESP_LOGI(TAG, "UI state: %s #%lu, emblem y %d..%d, details y %d, buttons %s%s, status bar %s",
              COND_NAME[c], (unsigned long)s_alarm.id, e.y1, e.y2, (int)lv_obj_get_y(s_d_code),
-             c == ALARM_COND_RED ? "ACKNOWLEDGE, IGNORE ERROR" : "IGNORE ERROR",
+             c == ALARM_COND_RED ? "ACKNOWLEDGE, IGNORE ERROR" : "RESOLVE, IGNORE ERROR",
              lv_obj_has_flag(s_b_ign_dev, LV_OBJ_FLAG_HIDDEN) ? "" : ", IGNORE DEVICE",
              c == ALARM_COND_RED ? "hidden" : "shown");
 }
@@ -1497,7 +1406,6 @@ static void apply_alarm(const alarm_info_t *a)
     s_style_lc = lc;
     s_style_cl = cl;
     s_alarm = *a;
-    if (changed) { hold_reset(&s_h_ack); hold_reset(&s_h_lc_ack); hold_reset(&s_h_cl_ack); }
 
     if (c != ALARM_COND_GREEN) {
         bool red = c == ALARM_COND_RED;
@@ -1512,19 +1420,20 @@ static void apply_alarm(const alarm_info_t *a)
         set_text(s_d_src, buf);
         const char *bar = strstr(a->headline, " | ");
         set_text(s_d_detail, bar ? bar + 3 : a->headline);
-        set_text(s_note, a->acked_by == ALARM_BY_PANEL     ? "Acknowledged on the panel. Resolve from the dashboard"
-                       : a->acked_by == ALARM_BY_DASHBOARD ? "Acknowledged on the dashboard. Resolve from the dashboard"
-                                                           : "Resolve from the dashboard");
+        set_text(s_note, a->acked_by == ALARM_BY_PANEL     ? "Acknowledged on the panel"
+                       : a->acked_by == ALARM_BY_DASHBOARD ? "Acknowledged on the dashboard" : "");
         lcars_alert_text(a);
         const clan_alert_t *ca = clan_alert();
         alert_lines(a, ca->code, ca->src, ca->head, clan_alert_text_w());
         if (cl)      view_clan_alert(c);
         else if (lc) view_lcars_alert(c);
         else         view_incident(c);
-        if (changed && red) {
-            lv_label_set_text(s_b_ack_lbl, TXT_ACK);
-            lv_label_set_text(s_lc_ack_lbl, "ACKNOWLEDGE");
-            lv_label_set_text(ca->ack_lbl, "ACKNOWLEDGE");
+        if (changed) {                      // a count update must not undo "ACKNOWLEDGING..."
+            s_action_at = lv_tick_get();
+            const char *t = red ? "ACKNOWLEDGE" : "RESOLVE";
+            lv_label_set_text(s_b_ack_lbl, t);
+            lv_label_set_text(s_lc_ack_lbl, t);
+            lv_label_set_text(ca->ack_lbl, t);
         }
     } else {
         lv_obj_set_style_bg_color(s_pill, COL_GREEN, 0);
@@ -1573,22 +1482,15 @@ static lv_obj_t *box(lv_obj_t *parent, lv_color_t bg)
     return o;
 }
 
-// A panel button: base colour and a dark 20 px label, centred. With fill, a
-// hold fill (width 0) drawn under the label. Placed and shown by the views.
-static lv_obj_t *panel_button(lv_obj_t *parent, lv_color_t base, const char *text,
-                              lv_color_t fill_col, lv_obj_t **fill, lv_obj_t **lbl)
+// A panel button: base colour and a dark 20 px label, centred. Placed and
+// shown by the views.
+static lv_obj_t *panel_button(lv_obj_t *parent, lv_color_t base, const char *text, lv_obj_t **lbl)
 {
     lv_obj_t *b = lv_btn_create(parent);
     lv_obj_set_style_bg_color(b, base, 0);
     lv_obj_set_style_shadow_width(b, 0, 0);
     lv_obj_set_style_radius(b, 8, 0);
     lv_obj_set_style_pad_all(b, 0, 0);
-    if (fill) {
-        *fill = box(b, fill_col);
-        lv_obj_set_style_radius(*fill, 8, 0);
-        lv_obj_set_size(*fill, 0, LV_PCT(100));
-        lv_obj_align(*fill, LV_ALIGN_LEFT_MID, 0, 0);
-    }
     lv_obj_t *l = label(b, &lv_font_montserrat_20, COL_DARK);
     lv_obj_set_style_text_align(l, LV_TEXT_ALIGN_CENTER, 0);
     lv_label_set_text(l, text);
@@ -1754,24 +1656,20 @@ static void build_incident(lv_obj_t *scr)
     lv_obj_set_size(s_d_detail, DET_W, DET_DETAIL_H);
 
     s_note = label(s_inc, &lv_font_montserrat_14, COL_SUB);
-    lv_label_set_text(s_note, "Resolve from the dashboard");
     lv_obj_set_width(s_note, 480);
     lv_obj_set_style_text_align(s_note, LV_TEXT_ALIGN_CENTER, 0);
     lv_obj_set_pos(s_note, 0, YEL_NOTE_Y);
 
-    lv_obj_t *fill;
-    s_b_ack = panel_button(s_inc, COL_RED, TXT_ACK, COL_FILL_ACK, &fill, &s_b_ack_lbl);
-    hold_attach(&s_h_ack, s_b_ack, fill, ack_done, ack_press_start_cb);
-    s_b_ign_err = panel_button(s_inc, COL_SUB, "IGNORE\nERROR", COL_SUB, NULL, NULL);
+    s_b_ack = panel_button(s_inc, COL_RED, "ACKNOWLEDGE", &s_b_ack_lbl);
+    action_attach(s_b_ack, s_b_ack_lbl);
+    s_b_ign_err = panel_button(s_inc, COL_SUB, "IGNORE\nERROR", NULL);
     lv_obj_add_event_cb(s_b_ign_err, ignore_ask_cb, LV_EVENT_CLICKED, (void *)(uintptr_t)IGN_ERROR);
-    s_b_ign_dev = panel_button(s_inc, COL_SUB, "IGNORE\nDEVICE", COL_SUB, NULL, NULL);
+    s_b_ign_dev = panel_button(s_inc, COL_SUB, "IGNORE\nDEVICE", NULL);
     lv_obj_add_event_cb(s_b_ign_dev, ignore_ask_cb, LV_EVENT_CLICKED, (void *)(uintptr_t)IGN_DEVICE);
 }
 
-// An LCARS alert button: a pill with dark 14 px text; with fill, a c5 hold
-// fill at 55 % under the label.
-static lv_obj_t *lc_alert_button(lv_obj_t *parent, uint32_t col, const char *text,
-                                 lv_obj_t **fill, lv_obj_t **lbl)
+// An LCARS alert button: a pill with dark 14 px text.
+static lv_obj_t *lc_alert_button(lv_obj_t *parent, uint32_t col, const char *text, lv_obj_t **lbl)
 {
     lv_obj_t *b = lv_btn_create(parent);
     lv_obj_set_style_bg_color(b, lv_color_hex(col), 0);
@@ -1779,12 +1677,6 @@ static lv_obj_t *lc_alert_button(lv_obj_t *parent, uint32_t col, const char *tex
     lv_obj_set_style_radius(b, UI_SH(LC_BTN_Y, LC_BTN_H) / 2, 0);
     lv_obj_set_style_pad_all(b, 0, 0);
     lv_obj_set_style_clip_corner(b, true, 0);
-    if (fill) {
-        *fill = box(b, lv_color_hex(LCARS_PAL->c5));
-        lv_obj_set_style_bg_opa(*fill, 140, 0);
-        lv_obj_set_size(*fill, 0, LV_PCT(100));
-        lv_obj_align(*fill, LV_ALIGN_LEFT_MID, 0, 0);
-    }
     lv_obj_t *l = label(b, UI_F14, lv_color_black());
     lv_label_set_text(l, text);
     lv_obj_center(l);
@@ -1828,21 +1720,20 @@ static void build_lcars_alert(void)
         lv_obj_set_width(s_lc_stat[i], UI_SW(x, 129));
         pos_lc(s_lc_stat[i], x, 197);
     }
-    lv_obj_t *fill;
-    s_lc_ack = lc_alert_button(p, LCARS_PAL->accent, "ACKNOWLEDGE", &fill, &s_lc_ack_lbl);
-    hold_attach(&s_h_lc_ack, s_lc_ack, fill, lc_ack_done, ack_press_start_cb);
-    s_lc_ign_err = lc_alert_button(p, LCARS_PAL->c4, "IGNORE ERROR", NULL, NULL);
+    s_lc_ack = lc_alert_button(p, LCARS_PAL->accent, "ACKNOWLEDGE", &s_lc_ack_lbl);
+    action_attach(s_lc_ack, s_lc_ack_lbl);
+    s_lc_ign_err = lc_alert_button(p, LCARS_PAL->c4, "IGNORE ERROR", NULL);
     lv_obj_add_event_cb(s_lc_ign_err, ignore_ask_cb, LV_EVENT_CLICKED, (void *)(uintptr_t)IGN_ERROR);
-    s_lc_ign_dev = lc_alert_button(p, LCARS_PAL->c4, "IGNORE DEVICE", NULL, NULL);
+    s_lc_ign_dev = lc_alert_button(p, LCARS_PAL->c4, "IGNORE DEVICE", NULL);
     lv_obj_add_event_cb(s_lc_ign_dev, ignore_ask_cb, LV_EVENT_CLICKED, (void *)(uintptr_t)IGN_DEVICE);
 }
 
-// The clan alert view's actions: ACKNOWLEDGE holds 2 s (the photo at the
-// press start), the ignores ask first, as on the other panels.
+// The clan alert view's actions: ACKNOWLEDGE or RESOLVE (a tap), the ignores
+// ask first, as on the other panels.
 static void build_clan_alert(void)
 {
     const clan_alert_t *w = clan_alert();
-    hold_attach(&s_h_cl_ack, w->ack, w->ack_fill, cl_ack_done, ack_press_start_cb);
+    action_attach(w->ack, w->ack_lbl);
     lv_obj_add_event_cb(w->ign_err, ignore_ask_cb, LV_EVENT_CLICKED, (void *)(uintptr_t)IGN_ERROR);
     lv_obj_add_event_cb(w->ign_dev, ignore_ask_cb, LV_EVENT_CLICKED, (void *)(uintptr_t)IGN_DEVICE);
 }

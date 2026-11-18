@@ -730,7 +730,7 @@ tr.dv-an td{background:rgba(0,210,160,.05)!important;border-bottom:1px solid var
   <script>
   (function(){
     const g=id=>document.getElementById(id);
-    const NAME={ack:'Acknowledged',clear:'Cleared / re-armed'};
+    const NAME={ack:'Acknowledged',clear:'Cleared / re-armed',resolve:'Resolved',ignore:'Ignored'};
     let shown=-1;
     async function snapLoad(){
       if(g('page-dash').hidden)return;          // only the visible tab refreshes
@@ -811,7 +811,7 @@ tr.dv-an td{background:rgba(0,210,160,.05)!important;border-bottom:1px solid var
         <label class="muted"><input type="checkbox" id="lg-full"> whole file</label>
         <button class="btn" onclick="loadDay()">Load</button></span>
         <input id="lg-q" placeholder="Filter: text, IP, user" oninput="renderDay()">
-        <select id="lg-kind" onchange="renderDay()"><option value="">All kinds</option><option>attack</option><option>alarm</option><option>http</option><option>boot</option><option>snap</option><option>discovery</option><option>discovery_summary</option><option>wifi</option><option>crash</option><option>netdev</option><option>router_log</option><option>block</option></select>
+        <select id="lg-kind" onchange="renderDay()"><option value="">All kinds</option><option>attack</option><option>alarm</option><option>http</option><option>boot</option><option>snap</option><option>discovery</option><option>discovery_summary</option><option>wifi</option><option>crash</option><option>netdev</option><option>router_log</option><option>block</option><option>deauth</option></select>
         <select id="lg-type" onchange="renderDay()"><option value="">All types</option></select>
         <select id="lg-code" onchange="renderDay()" title="Filter by error code"><option value="">All codes</option></select>
         <label class="muted"><input type="checkbox" id="lg-disco" onchange="setShowDisco(this.checked)"> Show discovery</label>
@@ -2000,6 +2000,9 @@ function logView(o){
   else if(kind==='block'){v.type='Block '+S(o.event);v.ip=S(o.ip);v.det=S(o.block)+(o.note?': '+S(o.note):'')+(o.by?' (by '+S(o.by)+')':'');}
   else if(kind==='snap'){v.det=(S(o.action)||'press')+' photo'+(o.file?': '+S(o.file)+' ('+Math.ceil((+o.size||0)/1024)+' KB)':', not saved');}
   else if(kind==='wifi'){v.type='Wi-Fi '+S(o.event);v.det=S(o.ssid)+': '+S(o.from)+' '+S(o.from_rssi)+' dBm to '+S(o.to)+' '+S(o.rssi)+' dBm, channel '+S(o.channel)+' ('+S(o.by)+')';}
+  else if(kind==='deauth'){v.type='Wi-Fi '+S(o.frame);v.mac=S(o.ta);
+    v.det=o.frame==='disconnect'?'this board, reason '+S(o.reason)+(o.reason_name?' ('+S(o.reason_name)+')':'')+', '+S(o.rssi)+' dBm: '+S(o.verdict)
+      :S(o.to)+' from '+S(o.ta)+', reason '+S(o.reason)+(o.reason_name?' ('+S(o.reason_name)+')':'')+', '+S(o.rssi)+' dBm, seq '+S(o.seq)+': '+S(o.verdict)+(o.why?' ('+S(o.why)+')':'');}
   else if(kind==='crash'){v.type='crash';v.det=S(o.cause)+(o.task?' in '+S(o.task):'')+(o.pc?' at '+S(o.pc):'')+', reset: '+S(o.reset);}
   v.key=isDisco(o)?[kind,v.code,v.ip,v.mac,v.type,v.det].join('\x1f'):null;
   v.n=1;v.t0=v.t1=v.ts;
