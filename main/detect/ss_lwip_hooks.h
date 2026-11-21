@@ -20,3 +20,13 @@ struct netif;
 int ss_ip4_input_hook(struct pbuf *p, struct netif *inp);   // main/detect/detect.c
 
 #define LWIP_HOOK_IP4_INPUT(p, inp)  ss_ip4_input_hook((p), (inp))
+
+// lwIP's DNS client takes a random local port of 1024 and up for each query
+// (LWIP_DNS_SECURE_RAND_SRC_PORT). The decoy and router taps read datagrams to
+// some of those ports straight off the Wi-Fi input, with no socket bound, so
+// an answer to one of our own lookups could land on one (a DNS answer on
+// 20561 raised a MAC-Telnet alarm, 2026-11-21). dns.c includes this file
+// before its own default of DNS_PORT_ALLOWED; it is called on the tcpip task.
+int ss_dns_port_allowed(unsigned port);                      // main/detect/detect.c
+
+#define DNS_PORT_ALLOWED(port)  ss_dns_port_allowed(port)

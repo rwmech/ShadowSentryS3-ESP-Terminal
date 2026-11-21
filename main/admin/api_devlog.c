@@ -286,13 +286,15 @@ static bool has(const char *p, size_t n, const char *needle, size_t m)
 
 // Line kinds that belong to an attack type besides its own attack lines:
 // the full HTTP request, the discovery lines, the router's netdev and syslog
-// lines. Each line on the card starts {"kind":"<kind>",
+// lines, the MikroTik decoys' datagrams that were not MikroTik. Each line on
+// the card starts {"kind":"<kind>",
 static const struct { uint8_t type; const char *prefix; } KIND_OF[] = {
     { ATTACK_HTTP,       "{\"kind\":\"http\"," },
     { ATTACK_DISCOVERY,  "{\"kind\":\"discovery\"," },
     { ATTACK_DISCOVERY,  "{\"kind\":\"discovery_summary\"," },
     { ATTACK_NEW_DEVICE, "{\"kind\":\"netdev\"," },
     { ATTACK_ROUTER,     "{\"kind\":\"router_log\"," },
+    { ATTACK_TRIPWIRE,   "{\"kind\":\"decoy_info\"," },
 };
 #define ATTACK_PREFIX "{\"kind\":\"attack\","
 

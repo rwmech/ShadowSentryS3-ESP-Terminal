@@ -144,6 +144,20 @@ void detect_debug_hooks(bool on)
     ESP_LOGW(TAG, "IPv4 hook and ARP tap %s (debug)", on ? "on" : "bypassed");
 }
 
+// Only lwIP's DNS client takes random local ports below 49152 (UDP_LOCAL_PORT_
+// RANGE_START, where udp_bind(port 0) picks them), so keeping it off the
+// tapped ports covers every client while those ports stay below that range.
+_Static_assert(TRIPWIRE_MNDP_PORT < 0xc000 && TRIPWIRE_MACTELNET_PORT < 0xc000 &&
+               ROUTER_SYSLOG_PORT < 0xc000 && ROUTER_IPFIX_PORT < 0xc000,
+               "tapped UDP ports must be below lwIP's ephemeral range (49152)");
+
+int ss_dns_port_allowed(unsigned port)
+{
+    return port >= 1024 &&
+           port != TRIPWIRE_MNDP_PORT && port != TRIPWIRE_MACTELNET_PORT &&
+           port != ROUTER_SYSLOG_PORT && port != ROUTER_IPFIX_PORT;
+}
+
 int ss_ip4_input_hook(struct pbuf *p, struct netif *inp)
 {
     if (s_hooks_off) return 0;

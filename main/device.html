@@ -710,7 +710,7 @@ function blkCell(t){
 let _lines=[],_cursor='',_more=true,_busy=false,_scanning=false,_stop=false,_scanned=0,_total=0;
 // A line's summary group: its code; discovery lines (no code) are 60-01; other
 // kinds without a code have their own group.
-const KIND_NAME={alarm:'Incident changes',http:'HTTP request details',snap:'Panel photos',boot:'Boots',discovery:'LAN discovery'};
+const KIND_NAME={alarm:'Incident changes',http:'HTTP request details',snap:'Panel photos',boot:'Boots',discovery:'LAN discovery',decoy_info:'MikroTik decoy ports, not MikroTik (no alarm)'};
 function groupOf(o){
   const c=codeOf(o)||(o.kind==='discovery'?'60-01':'');
   if(c)return{key:c,code:c,name:codeName(c)||(o.kind==='discovery'?'LAN discovery':TNAME[o.type]||''),tier:tierKey(o.tier)||CODE_TIER[c]||''};
@@ -725,6 +725,7 @@ function lineText(o){
   case'discovery':return[S(o.what),S(o.proto),S(o.label),o.host&&o.host!==o.label?'host '+S(o.host):'',S(o.query)].filter(Boolean).join(', ');
   case'http':return'HTTP '+S(o.port)+': '+[S(o.category),S(o.request)].filter(Boolean).join(', ');
   case'alarm':return'Incident #'+S(o.id)+' '+S(o.event)+', '+S(o.count)+' event(s)';
+  case'decoy_info':return S(o.service)+' '+S(o.port)+', not an alarm: '+S(o.why)+', from port '+S(o.sport)+' to '+S(o.dst)+', '+S(o.len)+' B';
   default:return S(o.kind)+' line';
   }
 }
@@ -732,7 +733,8 @@ function lineText(o){
 const FIELD=[['code','Code'],['headline','Headline'],['tier','Tier'],['ts','Time'],['kind','Kind'],['type','Type'],['tname','Type name'],
   ['proto','Protocol'],['what','What'],['ip','Source IP'],['port','Port'],['mac','MAC'],['vendor','Vendor'],['label','Label'],['host','Host'],
   ['user','Username'],['pass','Password'],['category','Category'],['service','Service'],['request','Request'],['ua','User-Agent'],
-  ['body','Body'],['query','Query'],['payload','Payload'],['ignored','Ignored'],['id','Incident'],['event','Event'],['count','Count']];
+  ['body','Body'],['query','Query'],['payload','Payload'],['ignored','Ignored'],['id','Incident'],['event','Event'],['count','Count'],
+  ['why','Why'],['sport','Source port'],['dst','Destination'],['len','Length (B)'],['hex','First bytes (hex)'],['held','Held']];
 function lineFields(o){
   const rows=[],used=new Set(['_raw']);
   for(const [k,label] of FIELD){

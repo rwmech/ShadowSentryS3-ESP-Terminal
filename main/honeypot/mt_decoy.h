@@ -82,7 +82,8 @@ typedef enum { MT_TCP_WINBOX, MT_TCP_API, MT_TCP_BTEST, MT_TCP_N } mt_tcp_kind_t
 typedef struct {
     uint32_t ip;                        // network byte order
     uint32_t total;                     // bytes received, capped at TRIPWIRE_FRAME_MAX + 1
-    uint16_t port;
+    uint16_t port;                      // the decoy's
+    uint16_t sport;                     // the client's
     uint8_t  kind;                      // mt_tcp_kind_t
     uint8_t  n;                         // bytes received, up to TRIPWIRE_RX_MAX
     bool     api_ok;                    // API: the bytes read as API words
@@ -98,6 +99,8 @@ typedef struct {
 // One datagram from the frame tap.
 typedef struct {
     uint32_t ip;                        // source, network byte order (may be 0.0.0.0)
+    uint32_t dst;                       // destination: this board or a broadcast
+    uint16_t sport;
     uint16_t dport;
     uint16_t len;                       // bytes in data
     uint16_t full_len;                  // the datagram's UDP payload length
@@ -181,7 +184,9 @@ bool mikrotik_api_parse(const uint8_t *b, size_t n, char *cmd, size_t cmd_cap,
 // "TCP both" and the like from a btest command; false if it does not look like one.
 bool mikrotik_btest_label(const uint8_t *b, size_t n, char *out, size_t cap);
 
-mt_mndp_kind_t mikrotik_mndp_parse(const uint8_t *b, size_t n, mt_mndp_t *o);
+// cut: b holds only the first n bytes of a longer datagram (the ring's copy
+// limit), so the records need not run to its end.
+mt_mndp_kind_t mikrotik_mndp_parse(const uint8_t *b, size_t n, bool cut, mt_mndp_t *o);
 
 bool mikrotik_mactelnet_parse(const uint8_t *b, size_t n, mt_mactelnet_t *o);
 

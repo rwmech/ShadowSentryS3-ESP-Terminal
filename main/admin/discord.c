@@ -15,6 +15,7 @@
 #include "wifi_manager.h"
 #include "ignore.h"
 #include "describe.h"
+#include "tripwire.h"            // tripwire_detail_len(): the dedup key leaves the client's port out
 #include "correlate.h"
 #include "config.h"
 #include "freertos/FreeRTOS.h"
@@ -804,6 +805,31 @@ static void summarise(const attack_log_t *e, char *out, size_t cap)
             return;
         }
         break;
+    case ATTACK_TRIPWIRE: {
+        // "<service> on <port>[ (+N held)]: <detail>[, N B], from port
+        // <sport>...": the held count, the byte count and the client's port
+        // change from one connection to the next, so the key is the service
+        // and the detail without them ("Winbox: frame", "RDP: connection").
+        const char *svc = tripwire_service_key(p);
+        size_t n = tripwire_detail_len(p, plen), st = 0;
+        while (st + 1 < n && !(p[st] == ':' && p[st + 1] == ' ')) st++;
+        st = st + 1 < n ? st + 2 : n;                       // after the head's ": "
+        size_t e = n;
+        if (e >= st + 3 && p[e - 1] == 'B' && p[e - 2] == ' ') {   // a trailing "N B" or "N+ B"
+            size_t k = e - 2;
+            while (k > st && (p[k - 1] == '+' || (p[k - 1] >= '0' && p[k - 1] <= '9'))) k--;
+            if (k < e - 2) {
+                while (k > st && (p[k - 1] == ' ' || p[k - 1] == ',')) k--;
+                e = k;
+            }
+        }
+        clean(a, sizeof(a), p + st, e - st);
+        shorten(a, 32);
+        app(out, cap, &o, svc ? svc : "Tripwire");
+        app(out, cap, &o, ": ");
+        app(out, cap, &o, a[0] ? a : "connection");
+        return;
+    }
     case ATTACK_HTTP: {
         size_t n = 0;
         for (int sp = 0; n < plen && n < sizeof(a) - 1; n++)

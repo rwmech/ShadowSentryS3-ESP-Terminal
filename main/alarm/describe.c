@@ -449,10 +449,12 @@ static void discovery_detail(sb_t *s, const char *p)
 }
 
 // MikroTik decoys. Payloads (tripwire.c): "<service> on <port>[ (+N held)]: "
-// then "frame N B: <hex>" (Winbox), "<cmd>[ as <user>], N B" (API),
-// "[<proto> <dir>, ]N B: <hex>" (btest), "solicitation, N B" or
-// "announcement <identity>, <version>, <board>" (MNDP), "<what> to this
-// device, N B" (MAC-Telnet), "other, N B: <hex>" or "no data".
+// then "frame N B" (Winbox), "<cmd>[ as <user>], N B" (API), "[<proto> <dir>,
+// ]N B" (btest), "solicitation, N B" or "announcement <identity>, <version>,
+// <board>" (MNDP), "<what> to this device, N B" (MAC-Telnet) or "no data",
+// then ", from port <sport>[ to <dst>]" and ": <hex>" if any. Events logged
+// before 2026-11-21 have no ", from port " part, and "frame N B: <hex>",
+// "other, N B: <hex>".
 static void mt_detail(sb_t *s, const char *key, const char *p)
 {
     const char *body = after(p, ": ");
@@ -471,8 +473,11 @@ static void mt_detail(sb_t *s, const char *key, const char *p)
         }
         return;
     }
-    const char *end = strstr(body, ": ");               // hex follows
-    size_t n = end ? (size_t)(end - body) : strlen(body);
+    size_t n = tripwire_detail_len(body, strlen(body));  // the client's port, then any hex
+    if (n == strlen(body)) {                            // events logged before 2026-11-21
+        const char *end = strstr(body, ": ");
+        if (end) n = (size_t)(end - body);
+    }
     if (!strcmp(key, "MNDP") && !strncmp(body, "solicitation", 12)) {
         sb_fmt(s, "neighbour solicitation");
         return;

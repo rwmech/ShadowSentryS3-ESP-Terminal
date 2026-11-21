@@ -59,6 +59,7 @@ typedef struct {
     uint32_t ip;
     uint32_t total;
     uint16_t port;
+    uint16_t sport;
     uint8_t  kind;
     uint8_t  n;
     uint8_t  polls;
@@ -83,6 +84,7 @@ static void conn_end(conn_t *c)
     s_res.ip    = c->ip;
     s_res.total = c->total;
     s_res.port  = c->port;
+    s_res.sport = c->sport;
     s_res.kind  = c->kind;
     s_res.n     = c->n;
     if (c->kind == MT_TCP_API)      // command and user name only, never the bytes
@@ -174,6 +176,7 @@ static err_t accept_cb(void *arg, struct tcp_pcb *pcb, err_t err)
     c->kind = (uint8_t)(uintptr_t)arg;
     c->ip   = ip4_addr_get_u32(ip_2_ip4(&pcb->remote_ip));
     c->port = pcb->local_port;
+    c->sport = pcb->remote_port;
     tcp_arg(pcb, c);
     tcp_recv(pcb, recv_cb);
     tcp_err(pcb, err_cb);
@@ -257,7 +260,9 @@ void mikrotik_frame_tap(const uint8_t *f, size_t len, uint32_t our_ip, uint32_t 
     d->full_len = (uint16_t)n;
     if (n > TRIPWIRE_UDP_RX_MAX) n = TRIPWIRE_UDP_RX_MAX;
     memcpy(&d->ip, ip + 12, 4);
+    d->dst = dst;
     memcpy(d->mac, f + 6, 6);
+    d->sport = rd16(udp);
     d->dport = dport;
     d->len = (uint16_t)n;
     memcpy(d->data, udp + 8, n);
@@ -455,7 +460,7 @@ bool mikrotik_btest_label(const uint8_t *b, size_t n, char *out, size_t cap)
 
 // ── MNDP ──────────────────────────────────────────────────────────────────────
 
-mt_mndp_kind_t mikrotik_mndp_parse(const uint8_t *b, size_t n, mt_mndp_t *o)
+mt_mndp_kind_t mikrotik_mndp_parse(const uint8_t *b, size_t n, bool cut, mt_mndp_t *o)
 {
     if (!o) return MT_MNDP_OTHER;
     memset(o, 0, sizeof(*o));
@@ -479,7 +484,12 @@ mt_mndp_kind_t mikrotik_mndp_parse(const uint8_t *b, size_t n, mt_mndp_t *o)
         i += l;
         recs++;
     }
-    return recs ? MT_MNDP_ANNOUNCE : MT_MNDP_OTHER;
+    // An announcement is records up to the datagram's end (less than one
+    // record header left over, or the copy cut), the MAC record among them,
+    // so bytes that parse as a few records by chance (a DNS answer has the
+    // shape) are not one.
+    bool whole = cut || n - i < 4 || recs == MT_MNDP_TLV_MAX;
+    return recs && whole && o->has_mac ? MT_MNDP_ANNOUNCE : MT_MNDP_OTHER;
 }
 
 // ── MAC-Telnet ────────────────────────────────────────────────────────────────

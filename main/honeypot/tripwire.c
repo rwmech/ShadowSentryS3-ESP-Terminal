@@ -10,6 +10,8 @@
 #include "wifi_manager.h"
 #include "config.h"
 #include "detect.h"             // detect_note_logged(): no probe event besides ours
+#include "sd_log.h"             // sd_log_line(): datagrams that are not MikroTik
+#include "esp_heap_caps.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include "esp_wifi.h"
@@ -20,6 +22,7 @@
 #include <errno.h>
 #include <stdbool.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <time.h>
 
@@ -100,6 +103,15 @@ const char *tripwire_service_key(const char *payload)
     return NULL;
 }
 
+size_t tripwire_detail_len(const char *p, size_t len)
+{
+    const size_t m = sizeof(TRIPWIRE_FROM_PORT) - 1;
+    if (!p) return 0;
+    for (size_t i = len >= m ? len - m + 1 : 0; i-- > 0;)
+        if (!memcmp(p + i, TRIPWIRE_FROM_PORT, m)) return i;
+    return len;
+}
+
 static int svc_of_kind(uint8_t kind)
 {
     for (int i = 0; i < SVC_N; i++) if (SVC[i].kind == kind) return i;
@@ -121,11 +133,13 @@ EXT_RAM_BSS_ATTR static hold_t s_hold[TRIPWIRE_HOLD_SLOTS];     // PSRAM
 static inline uint32_t now_ms(void) { return (uint32_t)(esp_timer_get_time() / 1000); }
 
 // True if this connection gets an event; *held is the count to report with it.
-static bool hold_check(uint32_t ip, uint8_t svc, uint32_t now, uint32_t hold_s, uint16_t *held)
+// tab is s_hold, or tripwire.c's table for datagrams that are not MikroTik.
+static bool hold_check(hold_t *tab, int slots, uint32_t ip, uint8_t svc, uint32_t now,
+                       uint32_t hold_s, uint16_t *held)
 {
-    hold_t *slot = NULL, *oldest = &s_hold[0];
-    for (int i = 0; i < TRIPWIRE_HOLD_SLOTS; i++) {
-        hold_t *h = &s_hold[i];
+    hold_t *slot = NULL, *oldest = &tab[0];
+    for (int i = 0; i < slots; i++) {
+        hold_t *h = &tab[i];
         if (!h->used) { if (!slot) slot = h; continue; }
         if (h->ip == ip && h->svc == svc) {
             if (now - h->last_ms < hold_s * 1000u) {
@@ -170,10 +184,14 @@ static void ip_text(uint32_t ip, char *buf, size_t len)
     strlcpy(buf, inet_ntoa(a), len);
 }
 
-// One event: "<service> on <port>[ (+N held)]: <lead><hex>", the hex cut at
-// whole bytes to the payload; the console line has all of it. hex may be "".
-static void emit(int idx, uint32_t ip, const uint8_t *mac, uint16_t held,
-                 const char *user, const char *lead, const char *hex)
+// One event: "<service> on <port>[ (+N held)]: <lead>, from port <sport>[ to
+// <dst>][: <hex>]"; the lead is cut so the client's port and the destination
+// (dst 0: this board, for a TCP tripwire) always fit, and the hex is cut at
+// whole bytes to what is left. The console line has all of it. hex may be "".
+// describe.c's headline and Discord's dedup key read the lead only (up to the
+// last TRIPWIRE_FROM_PORT).
+static void emit(int idx, uint32_t ip, const uint8_t *mac, uint16_t held, uint16_t sport,
+                 uint32_t dst, const char *user, const char *lead, const char *hex)
 {
     const trip_svc_t *svc = &SVC[idx];
     memset(&s_ev, 0, sizeof(s_ev));
@@ -184,11 +202,18 @@ static void emit(int idx, uint32_t ip, const uint8_t *mac, uint16_t held,
     else if (ip) wifi_manager_lookup_mac(ip, s_ev.src_mac);
     if (user && user[0]) strlcpy(s_ev.username, user, sizeof(s_ev.username));
 
-    EXT_RAM_BSS_ATTR static char held_s[16], ips[16];   // this task only: off the stack, under log_store_append()
-    held_s[0] = '\0';
+    EXT_RAM_BSS_ATTR static char held_s[16], ips[16], dsts[16];   // this task only: off the stack, under log_store_append()
+    held_s[0] = dsts[0] = '\0';
     if (held) snprintf(held_s, sizeof(held_s), " (+%u held)", (unsigned)held);
-    int o = snprintf(s_ev.payload, sizeof(s_ev.payload), "%s on %u%s: %s",
-                     svc->name, (unsigned)svc->port, held_s, lead);
+    if (dst) ip_text(dst, dsts, sizeof(dsts));
+    EXT_RAM_BSS_ATTR static char head[40], tail[48];
+    _Static_assert(sizeof(head) + sizeof(tail) - 2 < sizeof(s_ev.payload), "emit(): head and tail must fit the payload whole");
+    snprintf(head, sizeof(head), "%s on %u%s: ", svc->name, (unsigned)svc->port, held_s);
+    snprintf(tail, sizeof(tail), TRIPWIRE_FROM_PORT "%u%s%s%s", (unsigned)sport,
+             dsts[0] ? " to " : "", dsts, hex[0] ? ": " : "");
+    int room = (int)sizeof(s_ev.payload) - 1 - (int)strlen(head) - (int)strlen(tail);
+    if (room < 0) room = 0;
+    int o = snprintf(s_ev.payload, sizeof(s_ev.payload), "%s%.*s%s", head, room, lead, tail);
     if (o < 0) o = 0;
     if (o > (int)sizeof(s_ev.payload) - 1) o = (int)sizeof(s_ev.payload) - 1;
     size_t hn = strlen(hex) / 2;
@@ -198,7 +223,7 @@ static void emit(int idx, uint32_t ip, const uint8_t *mac, uint16_t held,
     s_ev.payload[o + fit * 2] = '\0';
 
     ip_text(ip, ips, sizeof(ips));
-    ESP_LOGW(TAG, "[%s] %s on %u%s: %s%s", ips, svc->name, (unsigned)svc->port, held_s, lead, hex);
+    ESP_LOGW(TAG, "[%s] %s%s%s%s", ips, head, lead, tail, hex);
     log_store_append(&s_ev);
     telegram_notify(&s_ev);
 
@@ -215,20 +240,20 @@ static void __attribute__((noinline)) say_held(int idx, uint32_t ip, int n)
 {
     char ips[16];
     ip_text(ip, ips, sizeof(ips));
-    ESP_LOGI(TAG, "[%s] %s on %u, %d B (held, not logged): %s%s",
+    ESP_LOGI(TAG, "[%s] %s on %u, %d B (held, not logged): %s %s",
              ips, SVC[idx].name, (unsigned)SVC[idx].port, n, s_lead, s_hex);
 }
 
 // The rate limit, then the event or a console line for a held one.
-static void report(int idx, uint32_t ip, const uint8_t *mac, uint32_t hold_s, int n,
-                   const char *user, bool quiet_when_held)
+static void report(int idx, uint32_t ip, const uint8_t *mac, uint16_t sport, uint32_t dst,
+                   uint32_t hold_s, int n, const char *user, bool quiet_when_held)
 {
     uint16_t held = 0;
-    if (!hold_check(ip, (uint8_t)idx, now_ms(), hold_s, &held)) {
+    if (!hold_check(s_hold, TRIPWIRE_HOLD_SLOTS, ip, (uint8_t)idx, now_ms(), hold_s, &held)) {
         if (!quiet_when_held) say_held(idx, ip, n);
         return;
     }
-    emit(idx, ip, mac, held, user, s_lead, s_hex);
+    emit(idx, ip, mac, held, sport, dst, user, s_lead, s_hex);
 }
 
 // ── Socket tripwires: one connection ──────────────────────────────────────────
@@ -262,8 +287,9 @@ static void handle_client(int sock, int idx, const struct sockaddr_in *addr)
         n += rx_once(sock, s_rx + n, sizeof(s_rx) - (size_t)n, TRIPWIRE_MORE_MS, deadline_us);
 
     hex_of(s_rx, (size_t)n, s_hex);
-    strlcpy(s_lead, n ? "" : "no data", sizeof(s_lead));
-    report(idx, addr->sin_addr.s_addr, NULL, TRIPWIRE_HOLD_S, n, NULL, false);
+    if (n) snprintf(s_lead, sizeof(s_lead), "%d B", n);
+    else   strlcpy(s_lead, "no data", sizeof(s_lead));
+    report(idx, addr->sin_addr.s_addr, NULL, ntohs(addr->sin_port), 0, TRIPWIRE_HOLD_S, n, NULL, false);
 }
 
 // ── MikroTik decoys ───────────────────────────────────────────────────────────
@@ -303,17 +329,17 @@ static void handle_tcp(const mt_tcp_result_t *r)
         hex_of(r->data, n, s_hex);
         if (r->kind == MT_TCP_WINBOX) {
             bool more = r->total > TRIPWIRE_FRAME_MAX;
-            snprintf(s_lead, sizeof(s_lead), "frame %lu%s B: ",
+            snprintf(s_lead, sizeof(s_lead), "frame %lu%s B",
                      (unsigned long)(more ? TRIPWIRE_FRAME_MAX : r->total), more ? "+" : "");
         } else {
             char lab[16];
             if (mikrotik_btest_label(r->data, n, lab, sizeof(lab)))
-                snprintf(s_lead, sizeof(s_lead), "%s, %u B: ", lab, (unsigned)n);
+                snprintf(s_lead, sizeof(s_lead), "%s, %u B", lab, (unsigned)n);
             else
-                snprintf(s_lead, sizeof(s_lead), "%u B: ", (unsigned)n);
+                snprintf(s_lead, sizeof(s_lead), "%u B", (unsigned)n);
         }
     }
-    report(idx, r->ip, NULL, TRIPWIRE_HOLD_S, (int)n, user, false);
+    report(idx, r->ip, NULL, r->sport, 0, TRIPWIRE_HOLD_S, (int)n, user, false);
 }
 
 // A whitelisted sender: counted; the first one is said on the console once,
@@ -357,6 +383,55 @@ static void __attribute__((noinline)) say_other_session(const mt_mactelnet_t *m)
              mikrotik_mactelnet_ptype(m->ptype), dm);
 }
 
+// ── Datagrams that are not MikroTik ───────────────────────────────────────────
+
+// Bytes on 5678 or 20561 that do not parse as MNDP or MAC-Telnet: logged with
+// the evidence (console, a {"kind":"decoy_info"} card line), never an event or
+// an incident. One per source and port per TRIPWIRE_UDP_HOLD_S (their own
+// table, so a spoofed spray cannot push the real events' keys out), at most
+// NM_LINES_PER_MIN lines a minute in all; the rest are counted into the next.
+// The board's own clients never get answers here: detect.c keeps lwIP's DNS
+// client off these ports (ss_dns_port_allowed()).
+#define NM_SLOTS          8
+#define NM_LINES_PER_MIN  10
+#define NM_LINE_MAX       384
+
+EXT_RAM_BSS_ATTR static hold_t s_nm_hold[NM_SLOTS];
+static uint32_t s_nm_min_ms, s_nm_lines, s_nm_over;
+
+// Not inlined: its buffers stay out of handle_datagram()'s frame.
+static void __attribute__((noinline)) not_mikrotik(int idx, const mt_dgram_t *d, size_t n, const char *why)
+{
+    uint32_t now = now_ms();
+    uint16_t held = 0;
+    if (!hold_check(s_nm_hold, NM_SLOTS, d->ip, (uint8_t)idx, now, TRIPWIRE_UDP_HOLD_S, &held)) return;
+    if (now - s_nm_min_ms >= 60000u) { s_nm_min_ms = now; s_nm_lines = 0; }
+    if (s_nm_lines >= NM_LINES_PER_MIN) { s_nm_over += 1u + held; return; }
+    s_nm_lines++;
+    uint32_t over = s_nm_over;
+    s_nm_over = 0;
+
+    char ips[16], dsts[16], ms[18];
+    ip_text(d->ip, ips, sizeof(ips));
+    ip_text(d->dst, dsts, sizeof(dsts));
+    wifi_manager_format_mac(d->mac, ms, sizeof(ms));
+    hex_of(d->data, n < UDP_HEX_MAX ? n : UDP_HEX_MAX, s_hex);
+    ESP_LOGI(TAG, "[%s] %s on %u from port %u to %s, %u B: %s, not an alarm (+%u held, %lu over the limit): %s",
+             ips, SVC[idx].name, (unsigned)SVC[idx].port, (unsigned)d->sport, dsts,
+             (unsigned)d->full_len, why, (unsigned)held, (unsigned long)over, s_hex);
+    char *l = heap_caps_malloc(NM_LINE_MAX, MALLOC_CAP_SPIRAM);
+    if (!l) return;
+    // Every string here is ours (names, addresses, hex): nothing to escape.
+    int w = snprintf(l, NM_LINE_MAX, "{\"kind\":\"decoy_info\",\"ts\":%lu,\"service\":\"%s\",\"port\":%u,"
+                     "\"why\":\"%s\",\"ip\":\"%s\",\"sport\":%u,\"dst\":\"%s\",\"mac\":\"%s\","
+                     "\"len\":%u,\"hex\":\"%s\",\"held\":%u,\"over\":%lu}\n",
+                     (unsigned long)time(NULL), SVC[idx].name, (unsigned)SVC[idx].port, why, ips,
+                     (unsigned)d->sport, dsts, ms, (unsigned)d->full_len, s_hex, (unsigned)held,
+                     (unsigned long)over);
+    if (w <= 0 || w >= NM_LINE_MAX) { free(l); return; }
+    sd_log_line(l, (size_t)w);              // owns l from here
+}
+
 // A datagram from the ring (mt_decoy.c's frame tap); d->mac is the frame's source.
 static void handle_datagram(const mt_dgram_t *d)
 {
@@ -371,26 +446,25 @@ static void handle_datagram(const mt_dgram_t *d)
     mt_wl_t why = mikrotik_whitelist_why(d->mac, d->ip, svc->kind == TW_MNDP);
     if (why != MT_WL_NONE) { wl_note(svc, d->mac, why); return; }
     if (svc->kind == TW_MNDP) {
-        switch (mikrotik_mndp_parse(d->data, n, &s_mndp)) {
+        switch (mikrotik_mndp_parse(d->data, n, d->full_len > n, &s_mndp)) {
         case MT_MNDP_SOLICIT:
             snprintf(s_lead, sizeof(s_lead), "solicitation, %u B", (unsigned)d->full_len);
             break;
         case MT_MNDP_ANNOUNCE:
-            snprintf(s_lead, sizeof(s_lead), "announcement %.32s, %.32s, %.32s",
+            snprintf(s_lead, sizeof(s_lead), "announcement %.20s, %.12s, %.16s",   // the tail fits after it
                      s_mndp.identity[0] ? s_mndp.identity : "?",
                      s_mndp.version[0] ? s_mndp.version : "?",
                      s_mndp.board[0] ? s_mndp.board : "?");
             break;
         default:
-            snprintf(s_lead, sizeof(s_lead), "other, %u B: ", (unsigned)d->full_len);
-            hex_of(d->data, n < UDP_HEX_MAX ? n : UDP_HEX_MAX, s_hex);
-            break;
+            not_mikrotik(idx, d, n, "not MNDP");
+            return;
         }
     } else {
         EXT_RAM_BSS_ATTR static mt_mactelnet_t m;   // this task only: off the stack
         if (!mikrotik_mactelnet_parse(d->data, n, &m)) {
-            snprintf(s_lead, sizeof(s_lead), "other, %u B: ", (unsigned)d->full_len);
-            hex_of(d->data, n < UDP_HEX_MAX ? n : UDP_HEX_MAX, s_hex);
+            not_mikrotik(idx, d, n, "not MAC-Telnet");
+            return;
         } else if (memcmp(m.dst, s_my_mac, 6)) {
             // Someone else's session (mactelnet broadcasts them): counted only.
             if (s_mt_other++ == 0) say_other_session(&m);
@@ -400,7 +474,7 @@ static void handle_datagram(const mt_dgram_t *d)
                      mikrotik_mactelnet_ptype(m.ptype), (unsigned)d->full_len);
         }
     }
-    report(idx, d->ip, d->mac, TRIPWIRE_UDP_HOLD_S, (int)n, NULL, true);    // held ones only counted
+    report(idx, d->ip, d->mac, d->sport, d->dst, TRIPWIRE_UDP_HOLD_S, (int)n, NULL, true);  // held ones only counted
 }
 
 static void decoys_drain(void)

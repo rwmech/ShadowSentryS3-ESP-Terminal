@@ -811,7 +811,7 @@ tr.dv-an td{background:rgba(0,210,160,.05)!important;border-bottom:1px solid var
         <label class="muted"><input type="checkbox" id="lg-full"> whole file</label>
         <button class="btn" onclick="loadDay()">Load</button></span>
         <input id="lg-q" placeholder="Filter: text, IP, user" oninput="renderDay()">
-        <select id="lg-kind" onchange="renderDay()"><option value="">All kinds</option><option>attack</option><option>alarm</option><option>http</option><option>boot</option><option>snap</option><option>discovery</option><option>discovery_summary</option><option>wifi</option><option>crash</option><option>netdev</option><option>router_log</option><option>block</option><option>deauth</option></select>
+        <select id="lg-kind" onchange="renderDay()"><option value="">All kinds</option><option>attack</option><option>alarm</option><option>http</option><option>boot</option><option>snap</option><option>discovery</option><option>discovery_summary</option><option>wifi</option><option>crash</option><option>netdev</option><option>router_log</option><option>block</option><option>deauth</option><option>decoy_info</option></select>
         <select id="lg-type" onchange="renderDay()"><option value="">All types</option></select>
         <select id="lg-code" onchange="renderDay()" title="Filter by error code"><option value="">All codes</option></select>
         <label class="muted"><input type="checkbox" id="lg-disco" onchange="setShowDisco(this.checked)"> Show discovery</label>
@@ -2003,6 +2003,8 @@ function logView(o){
   else if(kind==='deauth'){v.type='Wi-Fi '+S(o.frame);v.mac=S(o.ta);
     v.det=o.frame==='disconnect'?'this board, reason '+S(o.reason)+(o.reason_name?' ('+S(o.reason_name)+')':'')+', '+S(o.rssi)+' dBm: '+S(o.verdict)
       :S(o.to)+' from '+S(o.ta)+', reason '+S(o.reason)+(o.reason_name?' ('+S(o.reason_name)+')':'')+', '+S(o.rssi)+' dBm, seq '+S(o.seq)+': '+S(o.verdict)+(o.why?' ('+S(o.why)+')':'');}
+  else if(kind==='decoy_info'){v.type=S(o.service)+' '+S(o.port)+', not an alarm';v.ip=S(o.ip);v.mac=S(o.mac);
+    v.det=S(o.why)+': from port '+S(o.sport)+' to '+S(o.dst)+', '+S(o.len)+' B'+(+o.held?' (+'+S(o.held)+' held)':'')+(o.hex?': '+S(o.hex):'');}
   else if(kind==='crash'){v.type='crash';v.det=S(o.cause)+(o.task?' in '+S(o.task):'')+(o.pc?' at '+S(o.pc):'')+', reset: '+S(o.reset);}
   v.key=isDisco(o)?[kind,v.code,v.ip,v.mac,v.type,v.det].join('\x1f'):null;
   v.n=1;v.t0=v.t1=v.ts;

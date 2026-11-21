@@ -1,4 +1,5 @@
 #pragma once
+#include <stddef.h>
 #include <stdint.h>
 #include "config.h"
 #include "trap_listen.h"      // TRAP_PORT_FREE, TELNET_ALT_PORT, SSH_ALT_PORT, ADB_PORT
@@ -25,10 +26,12 @@
  * per connection in all, a 1 s send timeout. Nothing is ever executed and no
  * connection is made on the client's behalf.
  *
- * Payload: "<service> on <port>: <first bytes as hex>", trimmed to the 128-byte
- * payload (57 bytes of hex at most; the console line has all 64), "no data"
- * if the client sent nothing. tripwire_service_key() maps it back for the SD
- * attack line's "service".
+ * Payload: "<service> on <port>: <N> B, from port <client port>: <first bytes
+ * as hex>", the hex trimmed to what is left of the 128-byte payload (the
+ * console line has all 64), "no data" before ", from port" if the client sent
+ * nothing. The UDP decoys add " to <destination>" (the board, or a
+ * broadcast). tripwire_service_key() maps it back for the SD attack line's
+ * "service".
  *
  * Rate limit: one event per source and service every TRIPWIRE_HOLD_S. More
  * connections inside the window are accepted, printed on the console and
@@ -235,3 +238,13 @@ void tripwire_task(void *arg);
 // if the payload does not start with a known "<service> on ". For the SD
 // attack line's "service".
 const char *tripwire_service_key(const char *payload);
+
+// What every tripwire payload puts after its detail: TRIPWIRE_FROM_PORT
+// "<client port>[ to <destination>]", then ": <hex>" if any. The detail may
+// hold the client's own text (the RouterOS API user name), so readers take the
+// last occurrence: tripwire_detail_len().
+#define TRIPWIRE_FROM_PORT ", from port "
+
+// Length of p[0..len) up to the last TRIPWIRE_FROM_PORT, or len if none (an
+// event logged before 2026-11-21).
+size_t tripwire_detail_len(const char *p, size_t len);
