@@ -153,9 +153,16 @@ void pihole_init(void);
 bool pihole_start(void);
 
 // Queue a connection test (auth plus GET /api/info/version) on the task,
-// starting it if needed. Returns the request number (compare with test_done in
-// pihole_status_t), or 0 if Pi-hole has no URL or password, or no task.
-uint32_t pihole_request_test(void);
+// starting it if needed. url (a valid settings URL), pw and pin (64 lowercase
+// hex digits or "") are the values to test, as on the Settings page before a
+// save; NULL takes the saved one, and so does an empty pw. Values other than
+// the running ones get a login of their own, logged out after, so the running
+// session is not touched. Returns the request number (compare with test_done
+// in pihole_status_t), or 0 with *why in plain words: no URL or password, a
+// blank password with another address than the saved one (the saved password
+// is only sent to the saved Pi-hole), no task, or a test still waiting or
+// running (one at a time, so a result belongs to the values its caller sent).
+uint32_t pihole_request_test(const char *url, const char *pw, const char *pin, const char **why);
 
 // Ask for a sync now. ip (network order, 0 for none) is fetched first for its
 // top domains. Returns 0 when queued, else the seconds left before another

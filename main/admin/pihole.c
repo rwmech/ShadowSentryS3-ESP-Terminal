@@ -10,6 +10,7 @@
 #include "cJSON.h"
 #include "mdns.h"
 #include "esp_http_client.h"
+#include "esp_attr.h"           // EXT_RAM_BSS_ATTR
 #include "esp_heap_caps.h"
 #include "esp_log.h"
 #include "esp_timer.h"
@@ -134,7 +135,7 @@ typedef struct {
 // published through s_cur under s_mux.
 typedef struct {
     settings_t         set;
-    conn_t             c, want;
+    conn_t             c, want, test;    // test: the values a test asked for
     char               resp[PIHOLE_RESP_MAX + 1];
     char               body[320];
     char               url[160];
@@ -160,6 +161,8 @@ static uint32_t          s_refresh_up;  // last on-demand refresh accepted
 static bool              s_refresh;
 static uint32_t          s_want[WANT_MAX];
 static uint32_t          s_test_req;
+EXT_RAM_BSS_ATTR static conn_t s_test_conn;     // what the newest test request asked for, under s_mux
+static uint32_t          s_test_up;     // uptime it was asked; a test not run in 60 s may be replaced
 
 // Task-only session state. The SID is never logged or returned.
 static char     s_sid[40];
@@ -167,6 +170,7 @@ static bool     s_session;
 static uint32_t s_sid_exp_up;
 static uint32_t s_valid_s = 300;        // session.validity from the last login
 static uint32_t s_ip;                   // resolved, network order, 0 = resolve again
+static uint32_t s_pub_ip;               // the running Pi-hole's s_ip, for other tasks (under s_mux)
 static int      s_fails;
 static int      s_rr;                   // round-robin cursor over the known devices
 static bool     s_hw_logged;
@@ -302,6 +306,8 @@ static int request(const conn_t *c, esp_http_client_method_t m, const char *path
     // No pin yet: the handshake still runs (and fails), so the status can show
     // the server's fingerprint for Rob to check and paste into Settings.
     if (c->tls && !pin_load(c->pin)) memset(s_pin.want, 0, sizeof(s_pin.want));
+    s_pin.matched = false;                              // pin_attach() resets them too, but only once
+    s_pin.seen[0] = '\0';                               // connected: a refused connect saw no certificate
     esp_http_client_config_t cfg = {
         .url = W->url,
         .method = m,
@@ -368,10 +374,12 @@ out:
 static bool transport_fail(const conn_t *c, int st, const char *what)
 {
     if (st == -2) return fail("%s: response over %u KB, skipped", what, (unsigned)(PIHOLE_RESP_MAX / 1024));
+    if (c->tls && !c->pin[0] && s_pin.seen[0])
+        return fail("%s: the server's certificate SHA-256 is %s: check it and paste it into Certificate SHA-256", what, s_pin.seen);
     if (c->tls && s_pin.seen[0] && !s_pin.matched)
         return fail("%s: the server's certificate SHA-256 %s is not the pinned one", what, s_pin.seen);
     if (c->tls && !c->pin[0]) return fail("%s: https needs the certificate SHA-256 in Settings", what);
-    return fail("%s: no connection to %s", what, c->host);
+    return fail("%s: no connection to %s port %u", what, c->host, (unsigned)c->port);
 }
 
 // ── JSON helpers ──────────────────────────────────────────────────────────────
@@ -805,6 +813,7 @@ static bool sync_all(const conn_t *c)
     fmt_ip(s_ip, ip, sizeof(ip));
     xSemaphoreTake(s_mux, portMAX_DELAY);
     strlcpy(s_st->ip, ip, sizeof(s_st->ip));
+    s_pub_ip = s_ip;
     s_st->syncing = true;
     xSemaphoreGive(s_mux);
 
@@ -1268,22 +1277,83 @@ static void set_state(bool ok, bool on)
     if (ok) W->logged_err[0] = '\0';
 }
 
+// What the request path (request, auth, not_v6, logout, get_version) writes
+// into the status, kept aside while a test of other values runs.
+typedef struct {
+    char state[sizeof(((pihole_status_t *)0)->state)];
+    char version[sizeof(((pihole_status_t *)0)->version)];
+    char tls_seen[sizeof(((pihole_status_t *)0)->tls_seen)];
+    int  last_http;
+    bool session;
+} st_keep_t;
+
+// c is the values the test asked for. When they are not the running ones (the
+// Settings page tests before a save) the test logs in on its own and logs out
+// after; the running session and the status fields the request path writes
+// (st_keep_t) are put back. Other tasks read the running address from
+// s_pub_ip, which the test never changes.
 static void run_test(const conn_t *c, uint32_t n)
 {
+    bool own = !conn_same(c, &W->c);
+    char sid[sizeof(s_sid)];
+    st_keep_t keep;
+    bool sess = s_session;
+    uint32_t ip0 = s_ip, exp = s_sid_exp_up, valid = s_valid_s;
+    if (own) {
+        memcpy(sid, s_sid, sizeof(sid));
+        memset(s_sid, 0, sizeof(s_sid));
+        s_session = false;
+        s_ip = 0;
+        xSemaphoreTake(s_mux, portMAX_DELAY);
+        strlcpy(keep.state, s_st->state, sizeof(keep.state));
+        strlcpy(keep.version, s_st->version, sizeof(keep.version));
+        strlcpy(keep.tls_seen, s_st->tls_seen, sizeof(keep.tls_seen));
+        keep.last_http = s_st->last_http;
+        keep.session = s_st->session;
+        s_st->version[0] = '\0';
+        xSemaphoreGive(s_mux);
+    }
     W->err[0] = '\0';
-    bool ok = resolve(c) && (s_session || auth(c)) && get_version(c);
-    char ip[16] = "";
-    if (s_ip) fmt_ip(s_ip, ip, sizeof(ip));
+    bool ok = resolve(c);
+    uint32_t tip = s_ip;                            // a failed request zeroes s_ip: kept for the logout
+    ok = ok && (s_session || auth(c)) && get_version(c);
+    char ip[16] = "", where[72];
+    if (tip) fmt_ip(tip, ip, sizeof(ip));
+    if (c->port == (c->tls ? 443 : 80)) strlcpy(where, c->host, sizeof(where));
+    else snprintf(where, sizeof(where), "%s:%u", c->host, (unsigned)c->port);
     xSemaphoreTake(s_mux, portMAX_DELAY);
-    s_st->test_done = n;
-    s_st->test_ok = ok;
-    s_st->test_status = s_st->last_http;
-    strlcpy(s_st->ip, ip, sizeof(s_st->ip));
-    if (ok) snprintf(s_st->test_msg, sizeof(s_st->test_msg), "Connected to Pi-hole at %s (%s): %s",
-                     c->host, ip, s_st->version[0] ? s_st->version : "version unknown");
+    int status = s_st->last_http;
+    if (ok) snprintf(s_st->test_msg, sizeof(s_st->test_msg), "Connected to Pi-hole at %.48s (%s): %s",   // fits test_msg
+                     where, ip, s_st->version[0] ? s_st->version : "version unknown");
     else strlcpy(s_st->test_msg, W->err, sizeof(s_st->test_msg));
     xSemaphoreGive(s_mux);
-    ESP_LOGI(TAG, "Test %s", ok ? "passed" : "failed");
+    if (own) {
+        if (s_session) { s_ip = tip; logout(c); }    // the test's seat back to Pi-hole
+        memcpy(s_sid, sid, sizeof(s_sid));
+        memset(sid, 0, sizeof(sid));
+        s_session = sess;
+        s_ip = ip0;
+        s_sid_exp_up = exp;
+        s_valid_s = valid;
+    }
+    xSemaphoreTake(s_mux, portMAX_DELAY);
+    if (own) {
+        strlcpy(s_st->state, keep.state, sizeof(s_st->state));
+        strlcpy(s_st->version, keep.version, sizeof(s_st->version));
+        strlcpy(s_st->tls_seen, keep.tls_seen, sizeof(s_st->tls_seen));
+        s_st->last_http = keep.last_http;
+        s_st->session = keep.session;
+    } else {                                        // as a sync publishes it: s_ip after the requests
+        char cur[16] = "";
+        if (s_ip) fmt_ip(s_ip, cur, sizeof(cur));
+        strlcpy(s_st->ip, cur, sizeof(s_st->ip));
+        s_pub_ip = s_ip;
+    }
+    s_st->test_done = n;
+    s_st->test_ok = ok;
+    s_st->test_status = status;
+    xSemaphoreGive(s_mux);
+    ESP_LOGI(TAG, "Test of %s %s", own ? "unsaved values" : "the saved settings", ok ? "passed" : "failed");
 }
 
 static void pihole_task(void *arg)
@@ -1315,6 +1385,7 @@ static void pihole_task(void *arg)
             next = up_s();
             xSemaphoreTake(s_mux, portMAX_DELAY);
             s_st->version[0] = s_st->ip[0] = s_st->tls_seen[0] = '\0';
+            s_pub_ip = 0;
             strlcpy(s_st->host, W->c.host, sizeof(s_st->host));
             strlcpy(s_st->state, on ? "starting" : "off", sizeof(s_st->state));
             s_st->error[0] = '\0';
@@ -1330,13 +1401,17 @@ static void pihole_task(void *arg)
 
         xSemaphoreTake(s_mux, portMAX_DELAY);
         uint32_t test = s_test_req != s_st->test_done ? s_test_req : 0;
+        if (test) {
+            W->test = s_test_conn;
+            memset(&s_test_conn, 0, sizeof(s_test_conn));
+        }
         bool refresh = s_refresh;
         s_refresh = false;
         s_st->enabled = on;
         xSemaphoreGive(s_mux);
 
         if (test) {
-            if (have) run_test(&W->c, test);
+            if (W->test.host[0] && W->test.pw[0]) run_test(&W->test, test);
             else {
                 xSemaphoreTake(s_mux, portMAX_DELAY);
                 s_st->test_done = test;
@@ -1345,6 +1420,7 @@ static void pihole_task(void *arg)
                 strlcpy(s_st->test_msg, "set the Pi-hole URL and app password first", sizeof(s_st->test_msg));
                 xSemaphoreGive(s_mux);
             }
+            memset(&W->test, 0, sizeof(W->test));
         }
         if (!on) {
             if (s_session) logout(&W->c);
@@ -1441,20 +1517,52 @@ bool pihole_start(void)
     return ok;
 }
 
-uint32_t pihole_request_test(void)
+uint32_t pihole_request_test(const char *url, const char *pw, const char *pin, const char **why)
 {
+    *why = NULL;
     settings_t *s = heap_caps_malloc(sizeof(*s), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
-    if (!s) return 0;
-    settings_copy(s);
-    bool have = s->pihole_password[0] && settings_pihole_url_parse(s->pihole_url, NULL, NULL, 0, NULL);
-    memset(s, 0, sizeof(*s));
-    free(s);
-    if (!have || !pihole_start()) return 0;
-    xSemaphoreTake(s_mux, portMAX_DELAY);
-    uint32_t n = ++s_test_req;
-    if (!n) n = ++s_test_req;
-    xSemaphoreGive(s_mux);
-    xTaskNotifyGive(s_task);
+    conn_t *c = heap_caps_calloc(1, sizeof(*c), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    conn_t *saved = heap_caps_calloc(1, sizeof(*saved), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    if (!s || !c || !saved) *why = "out of memory";
+    if (!*why) {
+        settings_copy(s);
+        bool have_saved = settings_pihole_url_parse(s->pihole_url, &saved->tls, saved->host,
+                                                    sizeof(saved->host), &saved->port);
+        if (!settings_pihole_url_parse(url ? url : s->pihole_url, &c->tls, c->host, sizeof(c->host), &c->port))
+            *why = "enter the Pi-hole URL and app password";
+        else {
+            // The saved password and pin belong to the saved Pi-hole: another
+            // scheme, host or port (a typo, another box) needs the password
+            // typed, and gets no pin unless one is given.
+            bool same = have_saved && c->tls == saved->tls && c->port == saved->port &&
+                        !strcasecmp(c->host, saved->host);
+            if (!(pw && pw[0]) && !same)
+                *why = "type the app password to test this address (the saved one is only sent to the saved Pi-hole)";
+            strlcpy(c->pw, pw && pw[0] ? pw : s->pihole_password, sizeof(c->pw));
+            strlcpy(c->pin, pin ? pin : same ? s->pihole_tls_sha256 : "", sizeof(c->pin));
+            if (!*why && !c->pw[0]) *why = "enter the Pi-hole URL and app password";
+        }
+    }
+    if (s) { memset(s, 0, sizeof(*s)); free(s); }
+    free(saved);
+    uint32_t n = 0;
+    if (!*why && !pihole_start()) *why = "the Pi-hole task could not start (no PSRAM)";
+    if (!*why) {
+        xSemaphoreTake(s_mux, portMAX_DELAY);
+        // One at a time, so a result belongs to the values its caller sent; a
+        // test still waiting after 60 s (the page has given up on it) is replaced.
+        if (s_test_req != s_st->test_done && up_s() - s_test_up < 60) {
+            *why = "a test is running: try again in a moment";
+        } else {
+            s_test_conn = *c;
+            s_test_up = up_s();
+            n = ++s_test_req;
+            if (!n) n = ++s_test_req;
+        }
+        xSemaphoreGive(s_mux);
+        if (n) xTaskNotifyGive(s_task);
+    }
+    if (c) { memset(c, 0, sizeof(*c)); free(c); }
     return n;
 }
 
@@ -1622,7 +1730,7 @@ bool correlate_pihole_device(uint32_t ip, const uint8_t *mac, correlate_dns_t *o
     if (d) {
         found = true;
         out->as_of = s_cur->as_of;
-        out->server_ip = s_ip;                      // network order, 0 when not resolved
+        out->server_ip = s_pub_ip;                  // network order, 0 when not resolved
         if (d->queries >= 0) {                      // unknown counts leave window_s 0: no DNS-bypass test
             out->window_s = 24 * 3600;
             out->total = d->queries > UINT16_MAX ? UINT16_MAX : (uint16_t)d->queries;

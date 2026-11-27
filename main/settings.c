@@ -9,6 +9,7 @@
 #include "freertos/semphr.h"
 #include <ctype.h>
 #include <string.h>
+#include <strings.h>          // strcasecmp
 #include <stdlib.h>
 #include <time.h>
 
@@ -407,6 +408,18 @@ bool settings_pihole_url_parse(const char *u, bool *https, char *host, size_t ho
         host[n] = '\0';
     }
     return true;
+}
+
+void settings_pihole_url_tidy(char *u)
+{
+    size_t n = strlen(u), a = 0;
+    while (a < n && u[a] == ' ') a++;
+    while (n > a && u[n - 1] == ' ') n--;
+    memmove(u, u + a, n - a);
+    n -= a;
+    u[n] = '\0';
+    if (n && u[n - 1] == '/') u[--n] = '\0';
+    if (n >= 6 && !strcasecmp(u + n - 6, "/admin")) { n -= 6; u[n] = '\0'; }
 }
 
 static bool pihole_ok(const settings_t *s)

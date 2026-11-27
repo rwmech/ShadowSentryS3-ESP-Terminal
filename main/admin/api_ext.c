@@ -507,21 +507,6 @@ static void wipe_item(cJSON *root, const char *key)
         memset(it->valuestring, 0, strlen(it->valuestring));
 }
 
-// The Pi-hole URL as typed or copied from the browser: spaces trimmed, and a
-// trailing "/", "/admin" or "/admin/" dropped (the API is at /api on the same
-// host). settings.c then accepts scheme, host and port only.
-static void pihole_url_tidy(char *u)
-{
-    size_t n = strlen(u), a = 0;
-    while (a < n && u[a] == ' ') a++;
-    while (n > a && u[n - 1] == ' ') n--;
-    memmove(u, u + a, n - a);
-    n -= a;
-    u[n] = '\0';
-    if (n && u[n - 1] == '/') u[--n] = '\0';
-    if (n >= 6 && !strcasecmp(u + n - 6, "/admin")) { n -= 6; u[n] = '\0'; }
-}
-
 // A certificate fingerprint with or without colons and spaces, any case, into
 // out as lowercase hex. "" stays "" (no pin). settings.c checks the length.
 static const char *pihole_pin_tidy(const char *in, char *out, size_t cap)
@@ -629,7 +614,7 @@ static void post_settings(int sock, const char *req, int req_len)
     if (!err) err = take_bool(root, "whatsapp_apikey_clear", &wa_clear);
     if (wa_clear) s.whatsapp_apikey[0] = '\0';
     if (!err) err = take_str(root, "pihole_url", s.pihole_url, sizeof(s.pihole_url), false);
-    pihole_url_tidy(s.pihole_url);
+    settings_pihole_url_tidy(s.pihole_url);
     if (!err) err = take_str(root, "pihole_password", s.pihole_password, sizeof(s.pihole_password), true);
     bool ph_clear = false;      // blank means "unchanged", so clearing needs saying
     if (!err) err = take_bool(root, "pihole_password_clear", &ph_clear);

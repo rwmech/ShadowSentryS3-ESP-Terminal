@@ -305,6 +305,7 @@ footer{
 .msg{font-size:.8rem;padding:10px 14px;border-radius:8px;display:none}
 .msg.ok{display:block;background:rgba(0,210,160,.1);border:1px solid var(--border-hi);color:var(--g)}
 .msg.err{display:block;background:rgba(248,113,113,.1);border:1px solid rgba(248,113,113,.4);color:var(--red)}
+.st-res{align-self:center;font-size:.85rem}.st-res.ok{color:var(--g)}.st-res.err{color:var(--red)}
 .kv{font-family:monospace;font-size:.78rem;line-height:1.8}
 .note{padding:8px 20px;font-size:.7rem;color:var(--muted)}
 .muted{color:var(--muted)}
@@ -851,7 +852,7 @@ tr.dv-an td{background:rgba(0,210,160,.05)!important;border-bottom:1px solid var
   <div class="card">
     <div class="card-title">Settings</div>
     <div class="msg" id="st-msg"></div>
-    <form class="form" id="st-form" onsubmit="saveSettings(event)" autocomplete="off">
+    <form class="form" id="st-form" onsubmit="saveSettings(event)" autocomplete="off" novalidate>
       <h4>Admin</h4>
       <label for="st-pw">New admin password</label><input type="password" id="st-pw" maxlength="63" autocomplete="new-password" placeholder="blank = unchanged">
       <label for="st-pw2">Confirm password</label><input type="password" id="st-pw2" maxlength="63" autocomplete="new-password">
@@ -940,7 +941,7 @@ tr.dv-an td{background:rgba(0,210,160,.05)!important;border-bottom:1px solid var
       <div class="hint" id="st-allow-hint"></div>
       <div></div>
       <div class="ctl" style="margin-top:10px">
-        <button class="btn" type="submit">Save</button>
+        <button class="btn" type="submit" id="st-save">Save</button><span id="st-msg2" class="st-res" role="status"></span>
         <button class="btn" type="button" onclick="testBuzzer()" data-needs="buzzer">Test buzzer</button>
         <select id="st-snd-pick" aria-label="Sound to play" data-needs="buzzer"><option value="tap">Tap</option><option value="commit">Commit</option><option value="cancel">Cancel</option><option value="ack">Acknowledge</option><option value="boot">Boot beeps</option><option value="yellow">Yellow alert</option><option value="klaxon">Red alert klaxon</option></select>
         <button class="btn" type="button" onclick="playSound()" data-needs="buzzer">Play</button>
@@ -2140,6 +2141,8 @@ const TZP=[['UTC','UTC0'],['US Eastern','EST5EDT,M3.2.0,M11.1.0'],['US Central',
 {const s=$('st-tzp'),o=el('option','','Custom');o.value='';s.append(o);TZP.forEach(([n,v])=>{const x=el('option','',n+'  ('+v+')');x.value=v;s.append(x);});}
 function syncTz(){const v=$('st-tz').value.trim();$('st-tzp').value=TZP.some(p=>p[1]===v)?v:'';}
 function showMsg(kind,text){const m=$('st-msg');m.className='msg '+kind;m.textContent=text;}
+// Save's result: at the top of the card and next to the button, where the click was.
+function saveMsg(kind,text){showMsg(kind,text);const n=$('st-msg2');n.className='st-res '+kind;n.textContent=text;}
 TNAME.forEach((n,i)=>{const l=el('label'),c=el('input');c.type='checkbox';c.id='st-al-'+i;l.append(c,document.createTextNode(n));$('st-alerts').append(l);});
 let _clientIp='',_stLast=null;
 // ── MikroTik (GET /api/mikrotik/status, POST /api/mikrotik/test, /api/mikrotik/cert/forget) ──
@@ -2261,10 +2264,20 @@ async function loadSettings(){
 }
 async function saveSettings(ev){
   ev.preventDefault();
+  // The form is novalidate: a field out of range is named here, even one in a
+  // closed section, rather than the browser refusing the submit without a word.
+  const bad=[...$('st-form').elements].find(e=>e.willValidate&&!e.checkValidity());
+  if(bad){
+    const d=bad.closest('details');if(d)d.open=true;
+    const l=bad.id&&document.querySelector('label[for="'+bad.id+'"]');
+    try{bad.focus();}catch{}
+    return saveMsg('err',(l?l.textContent:'A field')+': '+bad.validationMessage);
+  }
+  saveMsg('ok','Saving...');
   const pw=$('st-pw').value,pw2=$('st-pw2').value;
   if(pw||pw2){
-    if(pw!==pw2)return showMsg('err','The admin passwords do not match.');
-    if(pw.length<8)return showMsg('err','The admin password must be at least 8 characters.');
+    if(pw!==pw2)return saveMsg('err','The admin passwords do not match.');
+    if(pw.length<8)return saveMsg('err','The admin password must be at least 8 characters.');
   }
   const body={wifi_ssid:$('st-ssid').value,tg_chat_id:$('st-chat').value.trim(),tz:$('st-tz').value.trim(),
     alarm_remind_s:Number($('st-rem').value),alarm_quiet_s:Number($('st-quiet').value),brightness:Number($('st-br').value),
@@ -2275,12 +2288,12 @@ async function saveSettings(ev){
   body.arp_targets=Number($('st-at').value);body.arp_window_s=Number($('st-aw').value);
   const allow=$('st-allow').value.split(/[\s,]+/).filter(Boolean);
   if(allow.length&&_clientIp&&!allow.includes(_clientIp))
-    return showMsg('err','The admin allowlist must include your own address, '+_clientIp+', or you would lock yourself out.');
+    return saveMsg('err','The admin allowlist must include your own address, '+_clientIp+', or you would lock yourself out.');
   body.admin_allow=allow;
   if(pw)body.admin_password=pw;
   if($('st-open').checked)body.wifi_open=true;
   else if($('st-wpw').value)body.wifi_password=$('st-wpw').value;
-  else if($('st-wpw').placeholder==='')return showMsg('err','Enter the Wi-Fi password, or tick "Open network".');
+  else if($('st-wpw').placeholder==='')return saveMsg('err','Enter the Wi-Fi password, or tick "Open network".');
   if($('st-tok').value.trim())body.tg_token=$('st-tok').value.trim();
   body.discord_log_events=$('st-dclog').checked;body.discord_min_tier=Number($('st-dctier').value);
   if($('st-dcclr').checked)body.discord_webhook_clear=true;
@@ -2293,7 +2306,7 @@ async function saveSettings(ev){
   if($('st-phclr').checked){body.pihole_password_clear=true;body.pihole_enabled=false;}
   else if($('st-phpw').value.trim())body.pihole_password=$('st-phpw').value.trim();
   if(body.pihole_enabled&&/^https:/i.test(body.pihole_url)&&!body.pihole_tls_sha256)
-    return showMsg('err','Pi-hole over https needs the certificate SHA-256 (Test connection shows the server\'s), or use http://.');
+    return saveMsg('err','Pi-hole over https needs the certificate SHA-256 (Test connection shows the server\'s), or use http://.');
   if('mikrotik_url' in (_stLast||{})){
     body.mikrotik_enabled=$('st-mton').checked;body.mikrotik_url=$('st-mturl').value.trim();body.mikrotik_user=$('st-mtuser').value.trim();
     body.mikrotik_cert_sha256=$('st-mtpin').value.trim();body.router_dns_redirect=$('st-rtdns').checked;
@@ -2303,13 +2316,13 @@ async function saveSettings(ev){
   try{
     const r=await fetch('/api/settings',{method:'POST',headers:{'X-ShadowSentry':'1','Content-Type':'application/json'},body:JSON.stringify(body)});
     let d={};try{d=await r.json();}catch{}
-    if(!r.ok)return showMsg('err',String(d.error||('Save failed ('+r.status+').')));
+    if(!r.ok)return saveMsg('err',String(d.error||('Save failed (HTTP '+r.status+').')));
     let m='Saved.';
     if(d.reboot)m+=' Reboot to apply the Wi-Fi and Telegram changes.';
     if(d.password_changed){m+=' The admin password has changed: reload the page and log in with the new password.';['st-pw','st-pw2'].forEach(i=>$(i).value='');}
     else loadSettings();
-    showMsg('ok',m);
-  }catch{showMsg('err','Save failed: device unreachable.');}
+    saveMsg('ok',m);
+  }catch{saveMsg('err','Save failed: device unreachable.');}
 }
 async function testDiscord(){
   const res=$('st-dcres'),b=$('st-dctest');
@@ -2483,7 +2496,7 @@ async function loadPiholeStatus(active){
   try{const r=await fetch('/api/pihole/status',{cache:'no-store'});if(r.ok)s=await r.json();}catch{}
   const base='Optional. With a Pi-hole v6 on the LAN, the Devices tab gains its names, DNS query and blocked counts and top domains; nothing is changed on the Pi-hole. '+
     'Create an app password in Pi-hole (Settings, Web interface / API, Expert, Configure app password) and paste it here. '+
-    'Over http:// it crosses the LAN in the clear. Test connection uses the saved settings: save first.';
+    'Over http:// it crosses the LAN in the clear. Test connection tries the values on this form (a blank password uses the saved one); Save keeps them.';
   if(!s.enabled&&!s.running){sum.textContent=active?'on':'off';hint.textContent=base;return;}
   const st=String(s.state||''),ago=s.last_ok_ago_s>=0?' '+dur(s.last_ok_ago_s)+' ago':'';
   sum.textContent=!s.enabled?'off':st==='ok'?'on, '+(s.devices||0)+' devices'+(ago?', synced'+ago:''):
@@ -2498,9 +2511,14 @@ async function loadPiholeStatus(active){
 }
 async function testPihole(){
   const res=$('st-phres'),b=$('st-phtest');
+  if($('st-phclr').checked){res.textContent='Untick "Clear password" to test.';return;}
+  // The values on the form, saved or not; a blank password means the saved one.
+  const body={url:$('st-phurl').value.trim(),tls_sha256:$('st-phpin').value.trim()};
+  const pw=$('st-phpw').value.trim();if(pw)body.password=pw;
   res.textContent='Testing...';b.disabled=true;
   try{
-    const r=await fetch('/api/pihole/test',POSTH);let d={};try{d=await r.json();}catch{}
+    const r=await fetch('/api/pihole/test',{method:'POST',headers:{...POSTH.headers,'Content-Type':'application/json'},body:JSON.stringify(body)});
+    let d={};try{d=await r.json();}catch{}
     if(!r.ok){res.textContent=String(d.error||('Failed ('+r.status+')'));b.disabled=false;return;}
     const want=d.test,t0=Date.now();
     const poll=async()=>{

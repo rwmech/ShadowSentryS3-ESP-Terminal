@@ -116,6 +116,10 @@ bool settings_pihole_enabled(void);
 // '-', at most 63), an optional :port (1-65535), an optional trailing '/' and
 // nothing else. False if it is not of that form. host may be NULL.
 bool settings_pihole_url_parse(const char *u, bool *https, char *host, size_t host_cap, uint16_t *port);
+// The Pi-hole URL as typed or copied from the browser, in place: spaces
+// trimmed, and a trailing "/", "/admin" or "/admin/" dropped (the API is at
+// /api on the same host). Used by the settings save and the connection test.
+void settings_pihole_url_tidy(char *u);
 // MikroTik is configured and switched on: a valid URL, a user, a password.
 bool settings_mikrotik_enabled(void);
 

@@ -3,6 +3,8 @@
 #include "api_pihole.h"
 #include "pihole.h"
 #include "json_esc.h"
+#include "settings.h"          // the URL and pin rules a test body follows
+#include "cJSON.h"
 #include "lwip/sockets.h"
 #include "esp_heap_caps.h"
 #include "esp_timer.h"
@@ -10,6 +12,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 #include <time.h>
 
 #define SEND_TIMEOUT_S  10
@@ -188,10 +191,142 @@ static void get_status(int sock, char *out)
     else send_json(sock, "200 OK", out, j.o);
 }
 
-static void post_test(int sock, char *out)
+// ── Test body ─────────────────────────────────────────────────────────────────
+//
+// {"url","password","tls_sha256"}: the Settings page's values, so a test needs
+// no save. Each is optional (absent: the saved one; password "": the saved
+// one). No body, or Content-Length 0, tests the saved settings.
+
+#define TEST_BODY_MAX   512
+
+static long content_length(const char *req, const char *hend)
 {
-    uint32_t n = pihole_request_test();
-    if (!n) { send_lit(sock, "409 Conflict", "{\"error\":\"save a Pi-hole URL and app password first\"}"); return; }
+    for (const char *p = strchr(req, '\n'); p && p < hend; p = strchr(p, '\n')) {
+        p++;
+        if (p >= hend) break;
+        if (strncasecmp(p, "Content-Length:", 15)) continue;
+        p += 15;
+        while (*p == ' ' || *p == '\t') p++;
+        if (*p < '0' || *p > '9') return -1;
+        long v = 0;
+        for (; *p >= '0' && *p <= '9'; p++) { v = v * 10 + (*p - '0'); if (v > TEST_BODY_MAX) return TEST_BODY_MAX + 1; }
+        return v;
+    }
+    return -2;                                      // no header
+}
+
+static bool has_header(const char *req, const char *hend, const char *name)
+{
+    size_t n = strlen(name);
+    for (const char *p = strchr(req, '\n'); p && p < hend; p = strchr(p, '\n'))
+        if (++p < hend && !strncasecmp(p, name, n)) return true;
+    return false;
+}
+
+// One flat object: no NUL, and no '{' or '[' inside it outside strings, over
+// all n bytes cJSON will parse (it recurses per level on the admin task's
+// stack, and reads past a NUL as whitespace).
+static bool flat_object(const char *s, size_t n)
+{
+    int depth = 0;
+    bool str = false, esc = false;
+    for (const char *e = s + n; s < e; s++) {
+        if (!*s) return false;
+        if (str) {
+            if (esc) esc = false;
+            else if (*s == '\\') esc = true;
+            else if (*s == '"') str = false;
+        } else if (*s == '"') {
+            str = true;
+        } else if (*s == '{' || *s == '[') {
+            if (++depth > 1) return false;
+        }
+    }
+    return true;
+}
+
+// A string field into out (cap bytes with the NUL). 1 copied, 0 absent, -1 bad.
+static int take(const cJSON *root, const char *key, char *out, size_t cap)
+{
+    const cJSON *it = cJSON_GetObjectItemCaseSensitive(root, key);
+    if (!it || cJSON_IsNull(it)) return 0;
+    if (!cJSON_IsString(it) || !it->valuestring || strlen(it->valuestring) >= cap) return -1;
+    strlcpy(out, it->valuestring, cap);
+    return 1;
+}
+
+static void post_test(int sock, const char *req, int req_len, char *out)
+{
+    const char *hend = strstr(req, "\r\n\r\n");
+    if (!hend) { send_lit(sock, "431 Request Header Fields Too Large", "{\"error\":\"headers too large\"}"); return; }
+    long cl = content_length(req, hend);
+    size_t after = (size_t)req_len > (size_t)(hend + 4 - req) ? (size_t)req_len - (size_t)(hend + 4 - req) : 0;
+    if (cl == -2) {                                 // no Content-Length: only a request without a body
+        if (after || has_header(req, hend, "Transfer-Encoding:")) {
+            send_lit(sock, "411 Length Required", "{\"error\":\"Content-Length required\"}");
+            return;
+        }
+        cl = 0;
+    }
+    if (cl < 0 || cl > TEST_BODY_MAX) { send_lit(sock, "413 Payload Too Large", "{\"error\":\"body too large\"}"); return; }
+
+    // PSRAM: the password is wiped before it is freed.
+    struct { char body[TEST_BODY_MAX + 1], url[96], pw[129], pin_in[112], pin[65]; } *t =
+        heap_caps_calloc(1, sizeof(*t), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    if (!t) { send_lit(sock, "503 Service Unavailable", "{\"error\":\"out of memory\"}"); return; }
+    const char *err = NULL;
+    bool has_url = false, has_pin = false;
+    size_t start = (size_t)(hend + 4 - req);
+    size_t have = req_len > 0 && (size_t)req_len > start ? (size_t)req_len - start : 0;
+    if (have > (size_t)cl) have = (size_t)cl;
+    memcpy(t->body, req + start, have);
+    while (have < (size_t)cl) {                     // recv timeout set by admin_panel.c
+        int r = recv(sock, t->body + have, (size_t)cl - have, 0);
+        if (r <= 0) { err = "body incomplete"; break; }
+        have += (size_t)r;
+    }
+    if (!err && cl > 0) {
+        cJSON *root = flat_object(t->body, have) ? cJSON_ParseWithLength(t->body, have) : NULL;
+        if (!cJSON_IsObject(root)) err = "body must be a JSON object";
+        int u = err ? 0 : take(root, "url", t->url, sizeof(t->url));
+        int p = err ? 0 : take(root, "password", t->pw, sizeof(t->pw));
+        int k = err ? 0 : take(root, "tls_sha256", t->pin_in, sizeof(t->pin_in));
+        if (!err && (u < 0 || p < 0 || k < 0)) err = "url, password and tls_sha256 must be strings (url at most 95, password 128)";
+        if (!err && u) {
+            settings_pihole_url_tidy(t->url);
+            if (!t->url[0]) err = "enter the Pi-hole URL";
+            else if (!settings_pihole_url_parse(t->url, NULL, NULL, 0, NULL))
+                err = "Pi-hole URL must be http://host or https://host, optionally :port, no path";
+            has_url = true;
+        }
+        for (const char *q = t->pw; !err && *q; q++)   // the settings rule: app passwords are base64
+            if (*q < 0x21 || *q > 0x7e) err = "Pi-hole password must be printable ASCII, no spaces";
+        if (!err && k) {
+            if (!settings_sha256_norm(t->pin_in, t->pin)) err = "Pi-hole certificate SHA-256 must be 64 hex digits";
+            has_pin = true;
+        }
+        // https with no pin is allowed: the handshake stops at the certificate,
+        // before the password is sent, and the result names its SHA-256.
+        for (cJSON *it = root ? root->child : NULL; it; it = it->next)   // every copy, a key may repeat
+            if (cJSON_IsString(it) && it->valuestring) memset(it->valuestring, 0, strlen(it->valuestring));
+        cJSON_Delete(root);
+    }
+    memset(t->body, 0, sizeof(t->body));
+    uint32_t n = 0;
+    const char *why = NULL;
+    if (!err) n = pihole_request_test(has_url ? t->url : NULL, t->pw, has_pin ? t->pin : NULL, &why);
+    memset(t, 0, sizeof(*t));
+    free(t);
+    const char *status = err ? "400 Bad Request" : "200 OK";
+    if (!err && !n) {                               // why is one of pihole.c's fixed strings
+        err = why ? why : "test not queued";
+        status = strstr(err, "PSRAM") || strstr(err, "memory") ? "503 Service Unavailable" : "409 Conflict";
+    }
+    if (err) {
+        int len = snprintf(out, OUT_MAX, "{\"error\":\"%s\"}", err);
+        send_json(sock, status, out, (size_t)len);
+        return;
+    }
     int len = snprintf(out, OUT_MAX, "{\"queued\":true,\"test\":%lu}", (unsigned long)n);
     send_json(sock, "200 OK", out, (size_t)len);
 }
@@ -249,7 +384,6 @@ static void get_device(int sock, const char *query, char *out)
 
 bool api_pihole_handle(int sock, const char *req, int req_len)
 {
-    (void)req_len;
     bool get = !strncmp(req, "GET ", 4), post = !strncmp(req, "POST ", 5);
     if (!get && !post) return false;
     const char *p = req + (get ? 4 : 5);
@@ -271,7 +405,7 @@ bool api_pihole_handle(int sock, const char *req, int req_len)
     if (!out) { send_lit(sock, "503 Service Unavailable", "{\"error\":\"out of memory\"}"); return true; }
     switch (r) {
     case R_STATUS:  get_status(sock, out); break;
-    case R_TEST:    post_test(sock, out); break;
+    case R_TEST:    post_test(sock, req, req_len, out); break;
     case R_REFRESH: post_refresh(sock, query, out); break;
     case R_DEVICE:  get_device(sock, query, out); break;
     default: break;

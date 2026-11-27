@@ -18,7 +18,11 @@
  *   POST /api/pihole/test          queue a connection test (login plus
  *                                  /api/info/version) on the Pi-hole task:
  *                                  {"queued":true,"test":n}, then poll status
- *                                  until test_done >= n. 409 without a URL and
+ *                                  until test_done >= n. Optional body
+ *                                  {"url","password","tls_sha256"}: the values
+ *                                  to test before a save (absent, or password
+ *                                  "", takes the saved one), checked by the
+ *                                  settings rules (400). 409 without a URL and
  *                                  password. Works before Pi-hole is switched on.
  *   POST /api/pihole/refresh[?ip=] a sync now; ip (dotted quad) gets its top
  *                                  domains first. 202 {"queued":true}; 429
