@@ -295,10 +295,17 @@ static bool resolve(const conn_t *c)
 // transport error (the IP is resolved again next time), -2 when the response
 // is over PIHOLE_RESP_MAX (skipped and counted).
 
+// The last transport failure: the step, the socket errno and the time taken,
+// for the error text ("headers, errno 11, 5003 ms").
+EXT_RAM_BSS_ATTR static char s_xfail[48];   // task only
+
 static int request(const conn_t *c, esp_http_client_method_t m, const char *path,
                    const char *body, size_t blen, bool sid, size_t *len)
 {
     *len = 0;
+    s_xfail[0] = '\0';
+    const char *stage = "connect";
+    int64_t t0 = esp_timer_get_time();
     W->resp[0] = '\0';
     char ip[16];
     fmt_ip(s_ip, ip, sizeof(ip));
@@ -333,13 +340,16 @@ static int request(const conn_t *c, esp_http_client_method_t m, const char *path
 
     int status = -1;
     if (esp_http_client_open(h, body ? (int)blen : 0) != ESP_OK) goto out;
+    stage = "send";
     for (size_t sent = 0; body && sent < blen;) {
         int w = esp_http_client_write(h, body + sent, (int)(blen - sent));
         if (w <= 0) goto out;
         sent += (size_t)w;
     }
+    stage = "headers";
     int64_t cl = esp_http_client_fetch_headers(h);
     if (cl < 0) goto out;
+    stage = "body";
     int code = esp_http_client_get_status_code(h);
     if (cl > PIHOLE_RESP_MAX) { status = -2; goto out; }
     size_t n = 0;
@@ -354,6 +364,9 @@ static int request(const conn_t *c, esp_http_client_method_t m, const char *path
     *len = n;
     status = code;
 out:
+    if (status == -1)
+        snprintf(s_xfail, sizeof(s_xfail), "%s, errno %d, %lu ms", stage, esp_http_client_get_errno(h),
+                 (unsigned long)((esp_timer_get_time() - t0) / 1000));
     esp_http_client_close(h);
     esp_http_client_cleanup(h);
     if (status == -1) s_ip = 0;
@@ -379,7 +392,8 @@ static bool transport_fail(const conn_t *c, int st, const char *what)
     if (c->tls && s_pin.seen[0] && !s_pin.matched)
         return fail("%s: the server's certificate SHA-256 %s is not the pinned one", what, s_pin.seen);
     if (c->tls && !c->pin[0]) return fail("%s: https needs the certificate SHA-256 in Settings", what);
-    return fail("%s: no connection to %s port %u", what, c->host, (unsigned)c->port);
+    return fail("%s: no connection to %s port %u%s%s%s", what, c->host, (unsigned)c->port,
+                s_xfail[0] ? " (" : "", s_xfail, s_xfail[0] ? ")" : "");
 }
 
 // ── JSON helpers ──────────────────────────────────────────────────────────────
