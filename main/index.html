@@ -476,6 +476,21 @@ tr.dv-an td{background:rgba(0,210,160,.05)!important;border-bottom:1px solid var
 .hbar.go,tr.go{cursor:pointer;border-radius:4px}
 .hbar.go:hover,tr.go:hover td{background:rgba(0,210,160,.06)}
 .hbar.go:focus-visible,tr.go:focus-visible{outline:2px solid var(--g);outline-offset:2px}
+/* Traffic tab: upload amber, download green, stacked */
+.bars .b2{flex:1;display:flex;flex-direction:column;justify-content:flex-end;min-width:0;height:100%}
+.bars .b2 .o{background:var(--amber);opacity:.85;border-radius:2px 2px 0 0}
+.bars .b2 .i{background:var(--g);opacity:.75}
+.bars .b2:hover .o,.bars .b2:hover .i{opacity:1}
+.bars.dense{gap:1px}
+.tr-key{display:flex;gap:16px;font-size:13px;color:var(--muted)}
+.tr-key i{display:inline-block;width:10px;height:10px;border-radius:2px;margin-right:6px;vertical-align:-1px}
+.hbar .f.up{background:var(--amber)}
+.tr-flag{padding:8px 0;border-bottom:1px solid rgba(255,255,255,.06)}
+.tr-flag:last-child{border-bottom:0}
+.tr-flag .why{color:var(--muted);font-size:13px}
+th.srt{cursor:pointer;user-select:none}
+th.srt.on{color:var(--g)}
+.num{text-align:right;font-variant-numeric:tabular-nums;white-space:nowrap}
 .tf-bar{display:flex;flex-wrap:wrap;align-items:center;gap:10px;padding:10px 22px 0}
 .tf-chip{display:inline-flex;align-items:center;gap:8px;padding:3px 6px 3px 12px;border-radius:14px;font-size:14px;font-weight:600;
   background:rgba(0,210,160,.12);color:var(--text);border:1px solid rgba(0,210,160,.4)}
@@ -499,6 +514,7 @@ tr.dv-an td{background:rgba(0,210,160,.05)!important;border-bottom:1px solid var
     <button class="tab" id="tab-dash" onclick="showPage('dash')">Dashboard</button>
     <button class="tab" id="tab-logs" onclick="showPage('logs')">Logs</button>
     <button class="tab" id="tab-devices" onclick="showPage('devices')">Devices</button>
+    <button class="tab" id="tab-traffic" onclick="showPage('traffic')">Traffic</button>
     <button class="tab" id="tab-settings" onclick="showPage('settings')">Settings</button>
   </nav>
   <div class="spacer"></div>
@@ -845,6 +861,55 @@ tr.dv-an td{background:rgba(0,210,160,.05)!important;border-bottom:1px solid var
       <thead><tr><th>Label</th><th>IP</th><th>MAC / Vendor</th><th>Protocols (packets)</th><th>Last seen</th><th>Last queries</th><th class="c-ph" hidden>Pi-hole name</th><th class="c-ph" hidden>DNS queries (24 h)</th></tr></thead>
       <tbody id="dv-body"></tbody>
     </table></div>
+  </div>
+</main>
+
+<main id="page-traffic" hidden>
+  <div class="ctl">
+    <label for="tr-win">Window</label>
+    <select id="tr-win" onchange="loadTraffic()">
+      <option value="1h">This hour</option><option value="24h" selected>Last 24 hours</option>
+      <option value="7d">Last 7 days</option><option value="30d">Last 30 days</option>
+    </select>
+    <button class="btn" type="button" onclick="loadTraffic()">Refresh</button>
+    <span class="tsub" id="tr-note"></span>
+  </div>
+  <div class="stats-row" id="tr-cards"></div>
+  <div class="grid2">
+    <div class="card"><div class="card-title">LAN, last 48 hours</div><div class="bars" id="tr-hours"></div><div class="bar-lbl" id="tr-hours-lbl"></div>
+      <div class="tr-key"><span><i style="background:var(--amber)"></i>Up (sent)</span><span><i style="background:var(--g)"></i>Down (received)</span></div></div>
+    <div class="card"><div class="card-title">LAN, daily, last 30 days</div><div class="bars" id="tr-days"></div><div class="bar-lbl" id="tr-days-lbl"></div>
+      <div class="tr-key"><span><i style="background:var(--amber)"></i>Up</span><span><i style="background:var(--g)"></i>Down</span></div></div>
+  </div>
+  <div class="card"><div class="card-title">LAN, last 24 hours in 5-minute steps</div><div class="bars dense" id="tr-fives"></div><div class="bar-lbl" id="tr-fives-lbl"></div></div>
+  <div class="grid2">
+    <div class="card"><div class="card-title">Biggest uploaders</div><div class="tsub">Bytes sent out of the LAN in the window</div><div id="tr-up"></div></div>
+    <div class="card"><div class="card-title">Worth a look</div><div class="tsub" id="tr-flags-note"></div><div id="tr-flags"></div></div>
+  </div>
+  <div class="table-card">
+    <div class="table-hdr" style="flex-wrap:wrap;gap:10px"><div class="card-title">Top devices</div><span class="muted" style="font-size:.7rem" id="tr-dcount"></span></div>
+    <div class="note">Traffic through the router's WAN port, from its flow export. A row opens the device page. Click a heading to sort.</div>
+    <div class="tbl-wrap"><table>
+      <thead><tr id="tr-dhead"><th>Device</th><th>IP</th><th class="srt num" data-k="o">Up</th><th class="srt num" data-k="i">Down</th><th class="srt num on" data-k="tot">Total</th><th class="srt num" data-k="ratio">Up : down</th><th class="srt num" data-k="dst">Addresses today</th><th class="srt num" data-k="night">00:00-06:00</th><th class="srt" data-k="last">Last seen</th></tr></thead>
+      <tbody id="tr-dbody"></tbody>
+    </table></div>
+  </div>
+  <div class="grid2">
+    <div class="table-card">
+      <div class="table-hdr" style="flex-wrap:wrap;gap:10px"><div class="card-title">Top destinations</div>
+        <div class="ctl"><select id="tr-day" onchange="renderTops()"><option value="today">Today</option><option value="yesterday">Yesterday</option></select></div></div>
+      <div class="tbl-wrap"><table>
+        <thead><tr><th>Destination</th><th>Port</th><th class="num">Up</th><th class="num">Down</th><th>Devices</th></tr></thead>
+        <tbody id="tr-tbody"></tbody>
+      </table></div>
+    </div>
+    <div class="table-card">
+      <div class="table-hdr"><div class="card-title">Top ports</div></div>
+      <div class="tbl-wrap"><table>
+        <thead><tr><th>Port</th><th class="num">Up</th><th class="num">Down</th><th class="num">Flows</th><th class="num">Devices</th></tr></thead>
+        <tbody id="tr-pbody"></tbody>
+      </table></div>
+    </div>
   </div>
 </main>
 
@@ -1549,7 +1614,7 @@ const dur=s=>{s=s|0;const d=Math.floor(s/86400),h=Math.floor(s%86400/3600),m=Mat
 const RESET=['unknown','power-on','external','software','panic','interrupt WDT','task WDT','other WDT','deep sleep','brownout','SDIO','USB','JTAG','eFuse','power glitch','CPU lockup'];
 const ASTATE=['idle','active, not acknowledged','acknowledged'];
 
-const PAGES=['dash','logs','devices','settings'];
+const PAGES=['dash','logs','devices','traffic','settings'];
 function showPage(p){
   if(!PAGES.includes(p))p='dash';
   PAGES.forEach(x=>{$('page-'+x).hidden=x!==p;$('tab-'+x).classList.toggle('on',x===p);});
@@ -1558,10 +1623,12 @@ function showPage(p){
   if(p==='logs'){loadSummary();loadDays();}
   if(p==='settings'){loadSettings();loadIgnore();loadOui();loadLogo();loadCrashes();}
   if(p==='devices')loadDevices();
+  if(p==='traffic')loadTraffic();
 }
 window.addEventListener('hashchange',()=>showPage(location.hash.slice(1)));
 setInterval(()=>{if(!$('page-logs').hidden)loadSummary();},30000);
 setInterval(()=>{if(!$('page-devices').hidden)loadDevices();},10000);
+setInterval(()=>{if(!$('page-traffic').hidden)loadTraffic();},60000);
 
 // ── Devices (LAN discovery, GET /api/devices) ──
 // Every string here came off the LAN: textContent only (el/td), never innerHTML.
@@ -1810,6 +1877,140 @@ function dvPrompt(x,ai,lines){
     }
   }
   return p;
+}
+
+// ── Traffic (GET /api/traffic) ──
+// Totals from the router's flow export. Names and organisations are router and
+// ip-api text: textContent only (el/td).
+const TR_UPLOAD_MIN=1048576, TR_UPLOAD_RATIO=4;   // the device page's upload rule: 1 MB up and 4 times what came back
+const TR_NIGHT_MIN=50*1048576;                     // 00:00-06:00 bytes worth a mention
+const TR_FANOUT=200;                               // distinct internet addresses in a day worth a mention
+const PROTO={1:'ICMP',6:'TCP',17:'UDP',47:'GRE',50:'ESP',58:'ICMPv6'};
+let _tr=null,_trSort='tot';
+const bytes=n=>{n=+n||0;const u=['B','KB','MB','GB','TB'];let i=0;while(n>=1024&&i<u.length-1){n/=1024;i++;}return(i?n.toFixed(n<10?2:n<100?1:0):n)+' '+u[i];};
+const portName=(p,pr)=>(PROTO[pr]||('proto '+pr))+(pr===6||pr===17?' '+p:'');
+const p2=n=>String(n).padStart(2,'0');
+function bars2(id,outs,ins,labels){
+  const max=Math.max(1,...outs.map((o,i)=>o+ins[i]));
+  $(id).replaceChildren(...outs.map((o,i)=>{
+    const b=el('div','b2'),bo=el('div','o'),bi=el('div','i');
+    bo.style.height=(o/max*100)+'%';bi.style.height=(ins[i]/max*100)+'%';
+    b.title=labels[i]+': up '+bytes(o)+', down '+bytes(ins[i]);b.append(bo,bi);return b;}));
+  $(id+'-lbl').replaceChildren(el('span','',labels[0]||''),el('span','',labels[Math.floor(labels.length/2)]||''),el('span','',labels[labels.length-1]||''));
+}
+let _trSeq=0;     // only the newest request's answer is drawn (a window change can overtake a refresh)
+async function loadTraffic(){
+  const seq=++_trSeq;
+  if(!_tr)$('tr-cards').replaceChildren(spinner('Loading the traffic statistics...'));
+  let d;
+  try{const r=await fetch('/api/traffic?window='+encodeURIComponent($('tr-win').value),{cache:'no-store'});
+    if(seq!==_trSeq)return;
+    if(r.status===404){$('tr-cards').replaceChildren(failBox('This firmware has no traffic statistics'));return;}
+    if(!r.ok)throw 0;d=await r.json();}
+  catch{if(seq===_trSeq)$('tr-cards').replaceChildren(failBox('Traffic statistics unavailable',loadTraffic));return;}
+  if(seq!==_trSeq)return;
+  if(d.state==='off'){
+    _tr=null;
+    $('tr-note').textContent='';
+    $('tr-cards').replaceChildren(failBox('Traffic statistics are off: they come from the router\'s flow export (ROUTER_IPFIX_ENABLE, tools\\routeros\\flow.rsc)'));
+    return;
+  }
+  _tr=d;renderTraffic();
+}
+function trDev(x){
+  const o=+x.out||0,i=+x.in||0;
+  return Object.assign({},x,{o,i,tot:o+i,ratio:i?o/i:(o?1e9:0),dst:+x.dst_today||0,night:(+x.night_out||0)+(+x.night_in||0)});
+}
+const trName=x=>x?S(x.label||x.ip):'none';
+function renderTraffic(){
+  const d=_tr,t=d.totals||{},devs=(d.devices||[]).map(trDev),wn=$('tr-win').selectedOptions[0].textContent.toLowerCase();
+  const top=devs.slice().sort((a,b)=>b.tot-a.tot)[0],up=devs.slice().sort((a,b)=>b.o-a.o)[0];
+  const lan=(+t.out||0)+(+t.in||0);
+  $('tr-note').textContent=d.state==='off'?'Off: no PSRAM for the statistics, or the flow collector is off.':
+    (d.since?'Counting since '+fmt(d.since):'No flows counted yet: the router\'s flow export (tools\\routeros\\flow.rsc) sends them')+
+    (d.saved?', saved to the card '+fmt(d.saved):'')+(d.state==='loading'?', still reading the card':'')+'.';
+  const cards=[
+    ['Up (sent)',bytes(t.out),wn],
+    ['Down (received)',bytes(t.in),wn],
+    ['Up : down',+t.in?((+t.out)/(+t.in)).toFixed(2):'-','LAN, '+wn],
+    ['Active devices',(t.active||0)+' of '+(t.devices||0),'with traffic in the window'],
+    ['Top talker',top?bytes(top.tot):'-',trName(top)+(top&&lan?', '+Math.round(top.tot/lan*100)+' % of the LAN':'')],
+    ['Top uploader',up&&up.o?bytes(up.o):'-',up&&up.o?trName(up):'none'],
+  ];
+  $('tr-cards').replaceChildren(...cards.map(([l,v,s])=>{const c=el('div','stat-card');c.append(el('div','val',v),el('div','label',l),el('div','sub',s));return c;}));
+
+  const h=d.hours||[];
+  bars2('tr-hours',h.map(x=>+x.out),h.map(x=>+x.in),h.map(x=>{const dt=new Date(x.t*1000);return p2(dt.getMonth()+1)+'-'+p2(dt.getDate())+' '+p2(dt.getHours())+':00';}));
+  const dy=d.days||[];
+  bars2('tr-days',dy.map(x=>+x.out),dy.map(x=>+x.in),dy.map(x=>S(x.d).slice(5)));
+  const f=d.fives||{},fo=(f.out||[]).map(Number),fi=(f.in||[]).map(Number);
+  bars2('tr-fives',fo,fi,fo.map((_,k)=>{const dt=new Date(((+f.start||0)+k*(+f.step||300))*1000);return p2(dt.getHours())+':'+p2(dt.getMinutes());}));
+
+  // Biggest uploaders: bars against the busiest.
+  const ups=devs.filter(x=>x.o>0).sort((a,b)=>b.o-a.o).slice(0,10),umax=Math.max(1,...ups.map(x=>x.o));
+  $('tr-up').replaceChildren(...(ups.length?ups.map(x=>{
+    const r=el('div','hbar go'),tr=el('div','t'),fl=el('div','f up');fl.style.width=(x.o/umax*100)+'%';tr.append(fl);
+    r.append(el('span','n',trName(x)),tr,el('span','v',bytes(x.o)));
+    goRow(r,x.ip+': up '+bytes(x.o)+', down '+bytes(x.i)+'. Opens the device page',()=>window.open(devPageUrl(x),'_blank','noopener'));return r;
+  }):[el('div','tsub','Nothing sent in the window')]));
+
+  // Worth a look: each device with the rules it matched.
+  const odd=new Map((d.odd_ports||[]).map(p=>[+p.port,S(p.what)]));
+  const flags=[];
+  for(const x of devs){
+    const why=[];
+    if(x.o>=TR_UPLOAD_MIN&&x.o>=TR_UPLOAD_RATIO*x.i)why.push('Sent '+bytes(x.o)+', received '+bytes(x.i)+': at least '+TR_UPLOAD_RATIO+' times as much out as in');
+    if(x.night>=TR_NIGHT_MIN)why.push(bytes(x.night)+' between 00:00 and 06:00 in the last 24 hours');
+    if((x.odd||[]).length)why.push('Used port '+x.odd.map(p=>p+(odd.get(+p)?' ('+odd.get(+p)+')':'')).join(', ')+(x.odd_last?', last '+fmt(x.odd_last):''));
+    if(x.dst>=TR_FANOUT)why.push('About '+x.dst+' different internet addresses today');
+    if(why.length)flags.push([x,why]);
+  }
+  flags.sort((a,b)=>b[1].length-a[1].length||b[0].tot-a[0].tot);
+  $('tr-flags-note').textContent='Rules: at least '+bytes(TR_UPLOAD_MIN)+' up and '+TR_UPLOAD_RATIO+' times what came back; '+bytes(TR_NIGHT_MIN)+' or more overnight; an unusual port ('+[...odd.keys()].join(', ')+'); '+TR_FANOUT+' or more internet addresses in a day.';
+  $('tr-flags').replaceChildren(...(flags.length?flags.map(([x,why])=>{
+    const r=el('div','tr-flag'),a=el('a','',trName(x)+(x.label?' ('+x.ip+')':''));a.href=devPageUrl(x);a.target='_blank';a.rel='noopener';
+    r.append(a,...why.map(w=>el('div','why',w)));return r;
+  }):[el('div','tsub','Nothing in the window matched')]));
+
+  renderTrDevices(devs);
+  renderTops();
+}
+function renderTrDevices(devs){
+  if(!_tr)return;
+  devs=devs||(_tr.devices||[]).map(trDev);
+  const k=_trSort,key=k==='last'?(x=>+x.last||0):(x=>x[k]);
+  devs.sort((a,b)=>key(b)-key(a));
+  document.querySelectorAll('#tr-dhead th.srt').forEach(h=>h.classList.toggle('on',h.dataset.k===k));
+  $('tr-dcount').textContent=devs.length+' with traffic in the window'+(+_tr.devices_cut?', '+_tr.devices_cut+' quieter ones left out of the reply':'');
+  const tb=$('tr-dbody');
+  if(!devs.length){emptyRow(tb,9,'No traffic in the window');return;}
+  tb.replaceChildren(...devs.map(x=>{
+    const tr=el('tr','go'),lab=td(x.label||'unknown');
+    if(x.vendor)lab.append(el('div','dev-sub',x.vendor));
+    tr.append(lab,td(x.ip,'td-ip'),td(bytes(x.o),'num'),td(bytes(x.i),'num'),td(bytes(x.tot),'num'),
+      td(x.i?x.ratio.toFixed(2):(x.o?'all up':'-'),'num'),td(x.dst||'-','num'),td(x.night?bytes(x.night):'-','num'),
+      td(x.last?ago(Math.max(0,(+_tr.now||0)-x.last)):'-','td-ts'));
+    goRow(tr,'Open the device page for '+x.ip,()=>window.open(devPageUrl(x),'_blank','noopener'));
+    return tr;
+  }));
+}
+document.querySelectorAll('#tr-dhead th.srt').forEach(h=>h.onclick=()=>{_trSort=h.dataset.k;renderTrDevices();});
+function renderTops(){
+  if(!_tr)return;
+  const day=_tr[$('tr-day').value]||{},ds=day.dests||[],ps=day.ports||[];
+  const tb=$('tr-tbody'),pb=$('tr-pbody');
+  if(!ds.length)emptyRow(tb,5,'Nothing yet');
+  else tb.replaceChildren(...ds.map(x=>{
+    const tr=el('tr'),c=td(x.name||x.ip),devs=x.devices||[],more=(+x.ndev||0)-devs.length;
+    if(x.name)c.append(el('div','dev-sub',x.ip));
+    if(x.org||x.cc)c.append(el('div','dev-sub',[x.org,x.cc].filter(Boolean).join(', ')));
+    tr.append(c,td(portName(+x.port,+x.proto)),td(bytes(x.out),'num'),td(bytes(x.in),'num'),td(devs.join(', ')+(more>0?' and '+more+' more':'')));
+    return tr;
+  }));
+  if(!ps.length)emptyRow(pb,5,'Nothing yet');
+  else pb.replaceChildren(...ps.map(x=>{
+    const tr=el('tr');tr.append(td(portName(+x.port,+x.proto)),td(bytes(x.out),'num'),td(bytes(x.in),'num'),td(x.flows,'num'),td(x.ndev,'num'));return tr;
+  }));
 }
 
 // ── Summary metrics ──

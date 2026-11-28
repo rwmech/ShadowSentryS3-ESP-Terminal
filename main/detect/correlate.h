@@ -69,6 +69,12 @@ extern "C" {
 #define CORRELATE_F_BITS     8
 const char *correlate_flag_key(int bit);    // "dns_bypass", ...; bit 0..7
 
+// The unusual external ports (unusual_port): the index of port in the list,
+// -1 if it is not one; and the port and its name at index i (false past the
+// end). At most 16 (traffic_stats.h keeps them as bits).
+int  correlate_odd_port_index(uint16_t port);
+bool correlate_odd_port_at(int i, uint16_t *port, const char **what);
+
 // Where a conn.dst[] row came from (correlate_t.dsrc).
 #define CORRELATE_SRC_CONNTRACK 1
 #define CORRELATE_SRC_IPFIX     2

@@ -71,6 +71,12 @@ tbody tr:nth-child(even) td{background:rgba(255,255,255,.02)}
 .bars .b{flex:1;background:var(--g);opacity:.75;border-radius:2px 2px 0 0;min-height:1px}
 .bars .b:hover{opacity:1}
 .bar-lbl{display:flex;justify-content:space-between;font-size:13px;color:var(--muted)}
+.bars .b2{flex:1;display:flex;flex-direction:column;justify-content:flex-end;min-width:0;height:100%}
+.bars .b2 .o{background:var(--amber);opacity:.85;border-radius:2px 2px 0 0}
+.bars .b2 .i{background:var(--g);opacity:.75}
+.bars .b2:hover .o,.bars .b2:hover .i{opacity:1}
+.tr-key{display:flex;gap:16px;font-size:13px;color:var(--muted)}
+.tr-key i{display:inline-block;width:10px;height:10px;border-radius:2px;margin-right:6px;vertical-align:-1px}
 .dv-tog{display:inline-flex;align-items:center;gap:6px;font-size:14px;cursor:pointer}
 .dv-tog input{width:16px;height:16px}
 .msg{font-size:14px;color:var(--amber);min-height:1em}
@@ -141,6 +147,13 @@ tr.nolk td{background:rgba(255,59,59,.10)}
     </div>
     <div class="msg" id="rt-msg"></div>
     <div id="rt-body"><div class="loading"><span class="spin"></span>Asking the board for the router's view...</div></div>
+  </div>
+  <div class="card" id="tf-card">
+    <div class="ctl" style="justify-content:space-between">
+      <div class="card-title">Traffic through the router</div>
+      <div class="ctl"><button class="btn" type="button" id="tf-ref">Refresh</button></div>
+    </div>
+    <div id="tf-body"><div class="loading"><span class="spin"></span>Loading the traffic statistics...</div></div>
   </div>
   <div class="card" id="ph-card">
     <div class="ctl" style="justify-content:space-between">
@@ -983,6 +996,41 @@ $('full').onclick=fullScan;
 $('ig-all').onchange=e=>toggleIgnore('',!e.target.checked,e.target);
 $('ph-ref').onclick=phRefresh;
 $('rt-ref').onclick=()=>loadIntel();
+// ── Traffic (GET /api/traffic/device): the router's flow export, hourly and daily ──
+const p2=n=>String(n).padStart(2,'0');
+function bars2(outs,ins,labels){
+  const max=Math.max(1,...outs.map((o,i)=>o+ins[i])),box=el('div','bars'),lbl=el('div','bar-lbl');
+  box.append(...outs.map((o,i)=>{
+    const b=el('div','b2'),bo=el('div','o'),bi=el('div','i');
+    bo.style.height=(o/max*100)+'%';bi.style.height=(ins[i]/max*100)+'%';
+    b.title=labels[i]+': up '+bytes(o)+', down '+bytes(ins[i]);b.append(bo,bi);return b;}));
+  lbl.append(el('span','',labels[0]||''),el('span','',labels[Math.floor(labels.length/2)]||''),el('span','',labels[labels.length-1]||''));
+  return [box,lbl];
+}
+async function loadTraffic(){
+  const ip=DEV.ip||S(_dev&&_dev.ip);
+  if(!IP_RE.test(ip)){$('tf-card').hidden=true;return;}
+  $('tf-body').replaceChildren(spinner('Loading the traffic statistics...'));
+  let d;
+  try{d=await getJson('/api/traffic/device?ip='+encodeURIComponent(ip));}
+  catch(e){$('tf-body').replaceChildren(failBox('Traffic statistics unavailable: '+e.message,loadTraffic));return;}
+  if(!d||d.state==='off'){$('tf-card').hidden=true;return;}     // older firmware (no route) or no flow export
+  if(!d.found){$('tf-body').replaceChildren(el('div','muted','No traffic through the router counted for '+ip+' yet. Only traffic through its WAN port is counted, from its flow export.'));return;}
+  const odd=arr(d.odd);
+  const kv=kvBox([
+    ['Since',fmt(d.first)+', last '+fmt(d.last)],
+    ['Up (sent)',bytes(d.out)+', '+(+d.pkts_out||0)+' packets'],
+    ['Down (received)',bytes(d.in)+', '+(+d.pkts_in||0)+' packets'],
+    ['Flow records',+d.flows||0],
+    ['Internet addresses','about '+(+d.dst_today||0)+' today, '+(+d.dst_yesterday||0)+' yesterday'],
+  ].concat(odd.length?[['Unusual ports',odd.join(', ')+(d.odd_last?', last '+fmt(d.odd_last):'')]]:[]));
+  const h=Array.isArray(d.hours)?d.hours:[],dy=Array.isArray(d.days)?d.days:[];
+  const [hb,hl]=bars2(h.map(x=>+x.out||0),h.map(x=>+x.in||0),h.map(x=>{const t=new Date((+x.t||0)*1000);return p2(t.getMonth()+1)+'-'+p2(t.getDate())+' '+p2(t.getHours())+':00';}));
+  const [db,dl]=bars2(dy.map(x=>+x.out||0),dy.map(x=>+x.in||0),dy.map(x=>S(x.d).slice(5)));
+  const key=()=>{const k=el('div','tr-key'),a=el('span'),b=el('span'),ia=el('i'),ib=el('i');ia.style.background='var(--amber)';ib.style.background='var(--g)';a.append(ia,'Up');b.append(ib,'Down');k.append(a,b);return k;};
+  $('tf-body').replaceChildren(kv,el('div','tsub','Last 48 hours'),hb,hl,key(),el('div','tsub','Daily, last 30 days'),db,dl,key());
+}
+$('tf-ref').onclick=()=>loadTraffic();
 $('blk-dev').onclick=()=>{const ip=devIp(),lb=S(_dev&&_dev.label);if(!ip||!blkDevConfirm(ip,lb))return;
   $('blk-dev').disabled=true;blkDo(true,ip,'src',lb||'device page',$('blk-msg')).finally(()=>{$('blk-dev').disabled=false;});};
 $('blk-dev-un').onclick=()=>{const ip=devIp();if(!ip||!confirm('Unblock this device ('+ip+')?\n\nThe router lets its traffic through again within about a minute.'))return;
@@ -991,7 +1039,7 @@ $('blk-dev-un').onclick=()=>{const ip=devIp();if(!ip||!confirm('Unblock this dev
 // ── Start: the device table, the codes and the ignore list, then the newest page fast ──
 (async()=>{
   if(!DEV.mac&&!DEV.ip){$('id-label').textContent='No device given';$('sum-note').textContent='Open this page from the Devices tab.';$('older').hidden=$('full').hidden=true;
-    $('rt-card').hidden=$('ph-card').hidden=true;return;}
+    $('rt-card').hidden=$('ph-card').hidden=$('tf-card').hidden=true;return;}
   const [dv]=await Promise.all([
     fetch('/api/devices',{cache:'no-store'}).then(r=>r.ok?r.json():null).catch(()=>null),
     loadCodes(),
@@ -1002,7 +1050,7 @@ $('blk-dev-un').onclick=()=>{const ip=devIp();if(!ip||!confirm('Unblock this dev
   renderDevice();
   // Each section loads on its own (the queue keeps 2 in flight): the router
   // first, since its connection fetch takes a few seconds on the board.
-  loadBlock();loadIntel();loadPihole();
+  loadBlock();loadIntel();loadPihole();loadTraffic();
   await older(100);
   if(AT)await findAt(AT);
 })();

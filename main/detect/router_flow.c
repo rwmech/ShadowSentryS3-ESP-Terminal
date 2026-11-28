@@ -6,6 +6,7 @@
 // datagram before it is read, and every loop is bounded by it.
 
 #include "router_flow.h"
+#include "traffic_stats.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/semphr.h"
 #include "esp_heap_caps.h"
@@ -233,6 +234,7 @@ static void keep(uint32_t inside, uint32_t remote, uint16_t rport, uint8_t proto
     else     { d->bytes_in += bytes;  d->pkts_in += (uint32_t)pkts; }
     d->flows++;
     d->last = ts;
+    traffic_stats_note(inside, remote, rport, proto, out, bytes, pkts, ts);    // the Traffic tab's totals
 }
 
 typedef struct { uint64_t v[F_N]; bool have[F_N]; } rec_t;
@@ -378,6 +380,7 @@ bool router_flow_init(void)
         free(F); free(ring); F = NULL;
         return false;
     }
+    traffic_stats_init();
     __atomic_store_n(&s_ring, ring, __ATOMIC_RELEASE);
     ESP_LOGI(TAG, "IPFIX / NetFlow v9 on UDP %d: %u B ring and %u B table in PSRAM, %d records/s, no socket",
              ROUTER_IPFIX_PORT, (unsigned)(ROUTER_FLOW_SLOTS * sizeof(fl_slot_t)), (unsigned)sizeof(*F),
@@ -389,6 +392,7 @@ bool router_flow_init(void)
 void router_flow_service(void)
 {
     if (!s_ring) return;
+    traffic_stats_service();
     for (int k = 0; k < ROUTER_FLOW_SLOTS; k++) {
         uint32_t t = s_tail, h = __atomic_load_n(&s_head, __ATOMIC_ACQUIRE);
         if (t == h) break;

@@ -64,6 +64,11 @@ bool sd_log_line(char *line, size_t len);
 // deliberate restart, then give it ~300 ms.
 void sd_log_flush(void);
 
+// Wait up to wait_ms for the writer to reach everything queued so far (a
+// marker goes to the back of the queue). True when it did. Any task but the
+// writer's; for a deliberate restart after a sd_log_write_file().
+bool sd_log_settle(uint32_t wait_ms);
+
 // ── Summary metrics ───────────────────────────────────────────────────────────
 //
 // Maintained by the writer task from every attack and saved to /sd/stats.bin

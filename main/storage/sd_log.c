@@ -42,7 +42,7 @@ static const char *TAG = "SDLOG";
 #define SD_SYNC_MS       2000      // the open day file is synced at most this often
 #define BUS_READY_BIT    BIT0
 
-typedef enum { SDM_ATTACK, SDM_ALARM, SDM_BOOT, SDM_FLUSH, SDM_FILE, SDM_SNAP, SDM_LINE } sdm_kind_t;
+typedef enum { SDM_ATTACK, SDM_ALARM, SDM_BOOT, SDM_FLUSH, SDM_FILE, SDM_SNAP, SDM_LINE, SDM_MARK } sdm_kind_t;
 
 typedef struct {                    // SDM_FILE: the writer owns data and frees it
     char   path[64];
@@ -73,6 +73,7 @@ typedef struct {
         sdm_file_t   f;
         sdm_snap_t   s;
         sdm_line_t   l;
+        uint32_t     mark;          // SDM_MARK: sd_log_settle()'s sequence number
     };
 } sdm_t;
 
@@ -83,6 +84,8 @@ static sd_status_t        s_status;
 static sdmmc_card_t      *s_card;
 static sd_stats_t        *s_stats;        // PSRAM, guarded by s_mutex
 static bool               s_stats_dirty;
+static SemaphoreHandle_t  s_mark_sem;     // given when an SDM_MARK is reached
+static uint32_t           s_mark_seq, s_mark_done;
 
 #define STATS_PATH     SD_MOUNT_POINT "/stats.bin"
 #define STATS_MAGIC    0x53535354u      // "TSSS"
@@ -170,6 +173,22 @@ void sd_log_flush(void)
     sdm_t m = { .kind = SDM_FLUSH };
     // Front of the queue, so it isn't stuck behind a backlog of line writes.
     if (s_q) xQueueSendToFront(s_q, &m, pdMS_TO_TICKS(100));
+}
+
+bool sd_log_settle(uint32_t wait_ms)
+{
+    if (!s_q || !s_mark_sem) return false;
+    sdm_t m = { .kind = SDM_MARK };
+    m.mark = __atomic_add_fetch(&s_mark_seq, 1, __ATOMIC_RELAXED);
+    while (xSemaphoreTake(s_mark_sem, 0) == pdTRUE) { }     // stale gives from earlier marks
+    if (xQueueSend(s_q, &m, pdMS_TO_TICKS(100)) != pdTRUE) return false;
+    int64_t end = esp_timer_get_time() + (int64_t)wait_ms * 1000;
+    while ((int32_t)(__atomic_load_n(&s_mark_done, __ATOMIC_ACQUIRE) - m.mark) < 0) {
+        int64_t left_us = end - esp_timer_get_time();
+        if (left_us <= 0) return false;
+        xSemaphoreTake(s_mark_sem, pdMS_TO_TICKS(left_us / 1000 + 1));
+    }
+    return true;
 }
 
 bool sd_log_write_file(const char *path, void *data, size_t len)
@@ -640,6 +659,12 @@ static void write_file(sdm_file_t *f)
     if (!ok) ESP_LOGW(TAG, "write to %s failed", f->path);
 }
 
+static void mark_reached(uint32_t seq)
+{
+    __atomic_store_n(&s_mark_done, seq, __ATOMIC_RELEASE);
+    xSemaphoreGive(s_mark_sem);
+}
+
 static void sd_task(void *arg)
 {
     (void)arg;
@@ -652,6 +677,7 @@ static void sd_task(void *arg)
             xQueueReceive(s_q, &m, portMAX_DELAY);
             if (m.kind == SDM_FILE) free(m.f.data);
             if (m.kind == SDM_LINE) free(m.l.text);
+            if (m.kind == SDM_MARK) mark_reached(m.mark);
             if (m.kind == SDM_ATTACK)
                 stats_add(&m.e, clock_valid(m.e.timestamp) ? m.e.timestamp : (uint32_t)time(NULL));
         }
@@ -706,6 +732,10 @@ static void sd_task(void *arg)
             write_file(&m.f);
             continue;
         }
+        if (m.kind == SDM_MARK) {
+            mark_reached(m.mark);
+            continue;
+        }
 
         uint32_t ts = 0;
         const char *out = line;
@@ -751,6 +781,7 @@ void sd_log_init(void)
     s_mutex = xSemaphoreCreateMutex();
     s_eg    = xEventGroupCreate();
     s_q     = xQueueCreate(SD_QUEUE_DEPTH, sizeof(sdm_t));
+    s_mark_sem = xSemaphoreCreateBinary();
     s_stats = heap_caps_malloc(sizeof(*s_stats), MALLOC_CAP_SPIRAM);
     configASSERT(s_stats);
     stats_reset();

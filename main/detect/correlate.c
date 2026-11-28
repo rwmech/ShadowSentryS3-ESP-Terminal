@@ -75,6 +75,22 @@ const char *correlate_flag_key(int bit)
     return bit >= 0 && bit < CORRELATE_F_BITS ? K[bit] : "";
 }
 
+int correlate_odd_port_index(uint16_t port)
+{
+    for (size_t i = 0; i < sizeof(ODD_PORTS) / sizeof(ODD_PORTS[0]); i++)
+        if (ODD_PORTS[i].port == port) return (int)i;
+    return -1;
+}
+
+bool correlate_odd_port_at(int i, uint16_t *port, const char **what)
+{
+    if (i < 0 || (size_t)i >= sizeof(ODD_PORTS) / sizeof(ODD_PORTS[0])) return false;
+    *port = ODD_PORTS[i].port;
+    *what = ODD_PORTS[i].what;
+    return true;
+}
+_Static_assert(sizeof(ODD_PORTS) / sizeof(ODD_PORTS[0]) <= 16, "traffic_stats keeps the unusual ports in 16 bits");
+
 const char *correlate_lookup_key(uint8_t lk)
 {
     static const char *const K[] = { "", "self", "other", "unseen", "before", "wait" };

@@ -18,6 +18,7 @@
 #   detect/correlate.c      - device intelligence: honeypot, router and Pi-hole views merged
 #   detect/router_trip.c    - router syslog copied off the Wi-Fi input, router tripwires 55-21..27
 #   detect/router_flow.c    - IPFIX / NetFlow v9 collector for the router's traffic-flow
+#   detect/traffic_stats.c  - per-device traffic totals and histograms from those flows
 #   admin/blocklist.c       - block list the router pulls (/routeros/block.txt), never-block list
 #   admin/mikrotik.c        - MikroTik RouterOS REST client, read only (Core 1)
 #   storage/oui.c           - MAC vendor database on the microSD card (tools/make_oui.py)
@@ -120,9 +121,11 @@ idf_component_register(
         "admin/mikrotik.c"
         "admin/mikrotik_watch.c"
         "admin/api_mikrotik.c"
+        "admin/api_traffic.c"
         "detect/correlate.c"
         "detect/router_trip.c"
         "detect/router_flow.c"
+        "detect/traffic_stats.c"
         "admin/blocklist.c"
         "admin/api_block.c"
         "storage/oui.c"

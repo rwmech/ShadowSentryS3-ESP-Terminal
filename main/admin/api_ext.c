@@ -12,6 +12,7 @@
 #include "json_esc.h"
 #include "settings.h"
 #include "sd_log.h"
+#include "traffic_stats.h"
 #include "alarm.h"
 #include "buzzer.h"
 #include "ws_server.h"
@@ -747,6 +748,7 @@ static void post_reboot(int sock)
 {
     ESP_LOGW(TAG, "Reboot requested from the dashboard");
     send_204(sock);
+    traffic_stats_flush(4000);                  // the Traffic tab's statistics, and the card's backlog (up to 4 s)
     sd_log_flush();                             // save the summary metrics first
     shutdown(sock, SHUT_RDWR);
     close(sock);
