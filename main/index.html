@@ -488,6 +488,9 @@ tr.dv-an td{background:rgba(0,210,160,.05)!important;border-bottom:1px solid var
 .tr-flag{padding:8px 0;border-bottom:1px solid rgba(255,255,255,.06)}
 .tr-flag:last-child{border-bottom:0}
 .tr-flag .why{color:var(--muted);font-size:13px}
+.tr-flag a{color:var(--g);text-decoration:none;font-weight:600}
+.tr-flag a:hover{text-decoration:underline}
+td.tr-port{white-space:nowrap}
 th.srt{cursor:pointer;user-select:none}
 th.srt.on{color:var(--g)}
 .num{text-align:right;font-variant-numeric:tabular-nums;white-space:nowrap}
@@ -2004,12 +2007,12 @@ function renderTops(){
     const tr=el('tr'),c=td(x.name||x.ip),devs=x.devices||[],more=(+x.ndev||0)-devs.length;
     if(x.name)c.append(el('div','dev-sub',x.ip));
     if(x.org||x.cc)c.append(el('div','dev-sub',[x.org,x.cc].filter(Boolean).join(', ')));
-    tr.append(c,td(portName(+x.port,+x.proto)),td(bytes(x.out),'num'),td(bytes(x.in),'num'),td(devs.join(', ')+(more>0?' and '+more+' more':'')));
+    tr.append(c,td(portName(+x.port,+x.proto),'tr-port'),td(bytes(x.out),'num'),td(bytes(x.in),'num'),td(devs.join(', ')+(more>0?' and '+more+' more':'')));
     return tr;
   }));
   if(!ps.length)emptyRow(pb,5,'Nothing yet');
   else pb.replaceChildren(...ps.map(x=>{
-    const tr=el('tr');tr.append(td(portName(+x.port,+x.proto)),td(bytes(x.out),'num'),td(bytes(x.in),'num'),td(x.flows,'num'),td(x.ndev,'num'));return tr;
+    const tr=el('tr');tr.append(td(portName(+x.port,+x.proto),'tr-port'),td(bytes(x.out),'num'),td(bytes(x.in),'num'),td(x.flows,'num'),td(x.ndev,'num'));return tr;
   }));
 }
 

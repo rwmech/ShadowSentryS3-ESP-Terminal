@@ -31,7 +31,7 @@ This repository is a fork of [Rdx1S/ShadowSentryS3](https://github.com/Rdx1S/Sha
 
 On top of upstream's traps and monitors, which behave as before, it adds: a front panel in three styles, an incident alarm with RED / YELLOW / GREEN conditions and alert codes, port scan, probe and ARP sweep detection, an ADB trap, alternate Telnet and SSH ports, HTTP on 8080, 8000 and 9000 with request labels, tripwires on RDP, VNC, SMB, Redis, MySQL, MSSQL and JetDirect, MikroTik decoys, log-only LAN discovery listeners with a seen-devices table, an ignore list, hidden admin ports, a microSD event log with summary metrics, a device page with analysis, optional Pi-hole and MikroTik router integration (syslog tripwires, IPFIX flows with a Traffic tab, a block list the router pulls), Discord and WhatsApp alerts, runtime settings, over-the-air updates and crash records.
 
-There are no prebuilt firmware images: the image would carry your Wi-Fi password and admin password, so you build your own. [Build and flash](#build-and-flash) below walks through it from a fresh computer. The changes in this release are listed in [`docs/release-notes/terminal-1.0.0.md`](docs/release-notes/terminal-1.0.0.md).
+There are no prebuilt firmware images: the image would carry your Wi-Fi password and admin password, so you build your own. [Build and flash](#build-and-flash) below walks through it from a fresh computer. The changes in each release are listed in `docs/release-notes/`: [`terminal-1.1.0.md`](docs/release-notes/terminal-1.1.0.md) (the Traffic tab and fixes) and [`terminal-1.0.0.md`](docs/release-notes/terminal-1.0.0.md).
 
 Contents of this section:
 
@@ -157,7 +157,7 @@ Serial drivers and permissions:
 ```bash
 git clone https://github.com/rwmech/ShadowSentryS3-ESP-Terminal.git
 cd ShadowSentryS3-ESP-Terminal
-git checkout terminal-1.0.0-crowpanel35-waveshare43   # optional: this exact release; leave it out for the newest code
+git checkout terminal-1.1.0-crowpanel35-waveshare43   # optional: this exact release; leave it out for the newest code
 ```
 
 In VS Code: File, Open Folder, and pick the `ShadowSentryS3-ESP-Terminal` folder. PlatformIO finds `platformio.ini` and sets the project up.
