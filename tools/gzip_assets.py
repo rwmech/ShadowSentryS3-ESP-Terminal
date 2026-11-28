@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Precompress the dashboard's web assets for embedding (fork addition, alert-web).
 
-main/index.html, main/device.html and main/analysis.js are written as
+main/index.html, main/device.html, main/analysis.js and main/groups.js are written as
 main/gz/<name>.gz (gzip level 9, mtime 0, so the output only changes when the
 source does), and main/admin/web_assets.c serves them with
 Content-Encoding: gzip. A .gz is rewritten only when its bytes change, so an
@@ -18,7 +18,7 @@ import io
 import os
 import sys
 
-ASSETS = ("index.html", "device.html", "analysis.js")
+ASSETS = ("index.html", "device.html", "analysis.js", "groups.js")
 
 
 def build(root):

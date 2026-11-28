@@ -198,6 +198,11 @@ bool mikrotik_note_lease(const uint8_t mac[6], uint32_t ip, const char *host);
 // device is fetched), "" and false when none. Any task, a short lock.
 bool mikrotik_dns_name(uint32_t ip, char *name, size_t len);
 
+// Every cached name, to fn (from a copy: the client's lock is not held while
+// fn runs; last is 0, the cache keeps no time). Returns the count. For
+// dest_group.h's replay of a new rule.
+int mikrotik_each_dns_name(void (*fn)(uint32_t ip, const char *name, uint32_t last, void *ctx), void *ctx);
+
 // ── Status and test ───────────────────────────────────────────────────────────
 
 typedef enum {

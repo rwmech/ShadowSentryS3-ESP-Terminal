@@ -14,6 +14,8 @@ extern const uint8_t device_gz_start[]   asm("_binary_device_html_gz_start");
 extern const uint8_t device_gz_end[]     asm("_binary_device_html_gz_end");
 extern const uint8_t analysis_gz_start[] asm("_binary_analysis_js_gz_start");
 extern const uint8_t analysis_gz_end[]   asm("_binary_analysis_js_gz_end");
+extern const uint8_t groups_gz_start[]   asm("_binary_groups_js_gz_start");
+extern const uint8_t groups_gz_end[]     asm("_binary_groups_js_gz_end");
 
 #define SEND_TIMEOUT_S  10      // a client that stops reading can't hold the admin task
 
@@ -26,6 +28,7 @@ typedef struct {
 static asset_t s_index    = { index_gz_start,    index_gz_end,    "text/html; charset=utf-8", "" };
 static asset_t s_device   = { device_gz_start,   device_gz_end,   "text/html; charset=utf-8", "" };
 static asset_t s_analysis = { analysis_gz_start, analysis_gz_end, "text/javascript; charset=utf-8", "" };
+static asset_t s_groups   = { groups_gz_start,   groups_gz_end,   "text/javascript; charset=utf-8", "" };
 
 // ── Request headers ───────────────────────────────────────────────────────────
 
@@ -131,6 +134,7 @@ bool web_assets_handle(int sock, const char *req, int req_len)
 {
     if (is_get(req, req_len, "/device"))      { send_asset(sock, req, &s_device);   return true; }
     if (is_get(req, req_len, "/analysis.js")) { send_asset(sock, req, &s_analysis); return true; }
+    if (is_get(req, req_len, "/groups.js"))   { send_asset(sock, req, &s_groups);   return true; }
     return false;
 }
 

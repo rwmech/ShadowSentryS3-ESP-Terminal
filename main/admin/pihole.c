@@ -8,6 +8,7 @@
 #include "log_store.h"
 #include "wifi_manager.h"
 #include "cJSON.h"
+#include "dest_group.h"
 #include "mdns.h"
 #include "esp_http_client.h"
 #include "esp_attr.h"           // EXT_RAM_BSS_ATTR
@@ -972,6 +973,7 @@ static void map_put(uint32_t ip, const char *name, uint32_t nh, uint32_t client,
         e->by[0] = (ph_asker_t){ .ip = client, .ts = ts, .nh = nh };
     }
     xSemaphoreGive(s_map_mux);
+    dgroup_note_name(ip, name, DGROUP_SRC_DNS, ts);    // a device's own lookup: name rules may learn it
     if (evicted) {                                  // s_mux after the map lock is let go (lock order: s_mux, then the map)
         xSemaphoreTake(s_mux, portMAX_DELAY);
         s_st->map_evicted++;
@@ -1826,4 +1828,36 @@ int correlate_pihole_answers(uint32_t client, const correlate_dns_t *dns, const 
     }
     xSemaphoreGive(s_map_mux);
     return found;
+}
+
+int pihole_each_answer(void (*fn)(uint32_t ip, const char *name, uint32_t last, void *ctx), void *ctx)
+{
+    enum { BATCH = 128 };
+    if (!s_map || !s_map_mux || !fn) return 0;
+    typedef struct { uint32_t ip, last; char name[PIHOLE_MAP_NAME]; } one_t;
+    one_t *b = heap_caps_malloc(BATCH * sizeof(*b), MALLOC_CAP_SPIRAM);
+    if (!b) return 0;
+    int n = 0;
+    // In batches, so the map lock is held for a copy, never while fn runs.
+    for (uint32_t at = 0; at < PIHOLE_MAP_MAX; ) {
+        int k = 0;
+        xSemaphoreTake(s_map_mux, portMAX_DELAY);
+        uint32_t end = s_map->n < PIHOLE_MAP_MAX ? s_map->n : PIHOLE_MAP_MAX;
+        for (; at < end && k < BATCH; at++) {
+            const ph_ans_t *e = &s_map->e[at];
+            // A name that fills the field may have been cut (the start kept):
+            // its ending, which a rule matches, is gone.
+            if (!e->ip || !e->name[0] || strlen(e->name) >= sizeof(e->name) - 1) continue;
+            b[k].ip = e->ip;
+            b[k].last = e->last;
+            strlcpy(b[k].name, e->name, sizeof(b[k].name));
+            k++;
+        }
+        xSemaphoreGive(s_map_mux);
+        for (int i = 0; i < k; i++) fn(b[i].ip, b[i].name, b[i].last, ctx);
+        n += k;
+        if (at >= end) break;
+    }
+    free(b);
+    return n;
 }

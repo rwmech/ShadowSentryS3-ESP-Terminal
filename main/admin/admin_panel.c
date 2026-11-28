@@ -17,6 +17,8 @@
 #include "api_pihole.h"
 #include "api_mikrotik.h"
 #include "api_traffic.h"
+#include "api_groups.h"
+#include "dest_group.h"
 #include "api_block.h"
 #include "sd_log.h"
 #include "traffic_stats.h"
@@ -375,6 +377,7 @@ static void handle_ota(int sock, const char *req, int req_len)
     }
     ESP_LOGW(TAG, "OTA: %ld bytes written to %s, restarting", total, slot->label);
     send_text(sock, "200 OK", "ok, restarting\n");
+    dgroup_flush();                     // destination groups' learned addresses
     traffic_stats_flush(4000);          // the Traffic tab's statistics, and the card's backlog (up to 4 s)
     sd_log_flush();                     // save the summary metrics first
     shutdown(sock, SHUT_RDWR);
@@ -474,6 +477,7 @@ static void handle_request(int sock, char *buf, int len)
     if (web_assets_handle(sock, buf, len)) return;    // device page, analysis.js (gzip)
     if (api_mikrotik_handle(sock, buf, len)) return;  // router status and device intelligence
     if (api_traffic_handle(sock, buf, len)) return;   // traffic statistics from the router's flows
+    if (api_groups_handle(sock, buf, len)) return;    // destination groups (names for internet services)
 
     if (strncmp(buf, "GET", 3) == 0 && strstr(buf, " /api/attacks")) {
         serve_attacks_json(sock);

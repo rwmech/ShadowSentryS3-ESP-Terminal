@@ -8,6 +8,7 @@
 
 #include "traffic_stats.h"
 #include "correlate.h"
+#include "dest_group.h"
 #include "sd_log.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
@@ -17,6 +18,7 @@
 #include "esp_timer.h"
 #include "esp_rom_crc.h"
 #include <math.h>
+#include <stddef.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -113,7 +115,10 @@ static void roll_hours(uint32_t h)
         if (T->hour_id[s] == x) continue;
         T->hour_id[s] = x;
         memset(&T->lan_hour[s], 0, sizeof(T->lan_hour[s]));
-        for (int i = 0; i < TRAFFIC_DEVICES; i++) memset(&T->dev[i].hour[s], 0, sizeof(traffic_pair_t));
+        for (int i = 0; i < TRAFFIC_DEVICES; i++) {
+            memset(&T->dev[i].hour[s], 0, sizeof(traffic_pair_t));
+            memset(&T->known_hour[i][s], 0, sizeof(traffic_pair_t));
+        }
     }
     T->cur_hour = h;
 }
@@ -127,7 +132,10 @@ static void roll_days(uint32_t d)
         if (T->day_id[s] == x) continue;
         T->day_id[s] = x;
         memset(&T->lan_day[s], 0, sizeof(T->lan_day[s]));
-        for (int i = 0; i < TRAFFIC_DEVICES; i++) memset(&T->dev[i].day[s], 0, sizeof(traffic_pair_t));
+        for (int i = 0; i < TRAFFIC_DEVICES; i++) {
+            memset(&T->dev[i].day[s], 0, sizeof(traffic_pair_t));
+            memset(&T->known_day[i][s], 0, sizeof(traffic_pair_t));
+        }
     }
     T->cur_day = d;
     if (T->top_day != d) {
@@ -167,6 +175,8 @@ static int dev_slot(uint32_t ip, uint32_t ts)
     int i = free_i >= 0 ? free_i : old_i;
     traffic_dev_t *d = &T->dev[i];
     memset(d, 0, sizeof(*d));
+    memset(T->known_hour[i], 0, sizeof(T->known_hour[i]));
+    memset(T->known_day[i], 0, sizeof(T->known_day[i]));
     d->ip = ip;
     d->first = ts;
     d->dst_day = T->cur_day;
@@ -234,6 +244,11 @@ void traffic_stats_note(uint32_t inside, uint32_t remote, uint16_t rport, uint8_
     if (!T || !inside || ts < CLOCK_OK) return;
     uint32_t now = (uint32_t)time(NULL);
     if (now >= CLOCK_OK && ts > now + CLOCK_SLACK_S) ts = now;     // a router clock running ahead
+    // The destination's group, before this lock (the groups' lock is a leaf).
+    dgroup_hit_t hit;
+    // Port rules only for the device's own sends: inbound, the remote port of
+    // a connection from outside is its client's source port.
+    bool known = dgroup_match(remote, out ? rport : 0, proto, &hit) && hit.expected;
     if (xSemaphoreTake(s_lock, pdMS_TO_TICKS(LOCK_WAIT_MS)) != pdTRUE) { s_lost++; return; }
     uint32_t h = ts / 3600, f = ts / 300, d = day_of(ts);
     if (h > T->cur_hour) roll_hours(h);
@@ -249,15 +264,25 @@ void traffic_stats_note(uint32_t inside, uint32_t remote, uint16_t rport, uint8_
     if (ts > dv->last) dv->last = ts;
     dv->dst_bits[dst_bit(remote) / 8] |= (uint8_t)(1u << (dst_bit(remote) % 8));
     // Unusual ports: the device's own sends only (inbound, the remote port of a
-    // connection from outside is its client's source port, not a service).
-    int odd = out ? correlate_odd_port_index(rport) : -1;
+    // connection from outside is its client's source port, not a service),
+    // and not to an expected group (one with a port rule names that port).
+    int odd = out && !known ? correlate_odd_port_index(rport) : -1;
     if (odd >= 0 && odd < 16) { dv->odd |= (uint16_t)(1u << odd); dv->odd_last = ts; }
 
     bool late = true;
     unsigned hs = h % TRAFFIC_HOURS;
-    if (T->hour_id[hs] == h) { pair_add(&dv->hour[hs], out, bytes); pair_add(&T->lan_hour[hs], out, bytes); late = false; }
+    if (T->hour_id[hs] == h) {
+        pair_add(&dv->hour[hs], out, bytes);
+        pair_add(&T->lan_hour[hs], out, bytes);
+        if (known) pair_add(&T->known_hour[di][hs], out, bytes);
+        late = false;
+    }
     unsigned ds = d % TRAFFIC_DAYS;
-    if (T->day_id[ds] == d) { pair_add(&dv->day[ds], out, bytes); pair_add(&T->lan_day[ds], out, bytes); }
+    if (T->day_id[ds] == d) {
+        pair_add(&dv->day[ds], out, bytes);
+        pair_add(&T->lan_day[ds], out, bytes);
+        if (known) pair_add(&T->known_day[di][ds], out, bytes);
+    }
     unsigned fs = f % TRAFFIC_FIVES;
     if (T->five_id[fs] == f) pair_add(&T->lan_five[fs], out, bytes);
     if (late) T->late++;
@@ -291,11 +316,13 @@ static void load(void)
     FILE *fp = fopen(TRAFFIC_FILE, "rb");
     if (!fp) { ESP_LOGI(TAG, "No %s yet: starting empty", TRAFFIC_FILE); return; }
     file_hdr_t h;
-    traffic_t *b = heap_caps_malloc(sizeof(traffic_t), MALLOC_CAP_SPIRAM);
-    bool ok = b && fread(&h, 1, sizeof(h), fp) == sizeof(h) && !memcmp(h.magic, "SSTR", 4) &&
-              h.version == TRAFFIC_VERSION && h.hdr == sizeof(h) && h.size == sizeof(traffic_t) &&
-              fread(b, 1, sizeof(traffic_t), fp) == sizeof(traffic_t) &&
-              esp_rom_crc32_le(0, (const uint8_t *)b, sizeof(traffic_t)) == h.crc;
+    traffic_t *b = heap_caps_calloc(1, sizeof(traffic_t), MALLOC_CAP_SPIRAM);
+    // Version 1 is this layout without the known_* tables at the end.
+    const size_t v1 = offsetof(traffic_t, known_hour);
+    bool ok = b && fread(&h, 1, sizeof(h), fp) == sizeof(h) && !memcmp(h.magic, "SSTR", 4) && h.hdr == sizeof(h) &&
+              ((h.version == TRAFFIC_VERSION && h.size == sizeof(traffic_t)) || (h.version == 1 && h.size == v1)) &&
+              fread(b, 1, h.size, fp) == h.size &&
+              esp_rom_crc32_le(0, (const uint8_t *)b, h.size) == h.crc;
     fclose(fp);
     if (!ok) { ESP_LOGW(TAG, "%s ignored: not a version %d file of this layout, or damaged", TRAFFIC_FILE, TRAFFIC_VERSION); free(b); return; }
     if (xSemaphoreTake(s_lock, pdMS_TO_TICKS(1000)) == pdTRUE) {
@@ -303,8 +330,9 @@ static void load(void)
         memcpy(T, b, sizeof(traffic_t));
         xSemaphoreGive(s_lock);
         s_loaded = (uint32_t)time(NULL);
-        ESP_LOGI(TAG, "Loaded %s: %lu records since %lu (%lu counted before the load are dropped)",
-                 TRAFFIC_FILE, (unsigned long)T->records, (unsigned long)T->since, (unsigned long)lost);
+        ESP_LOGI(TAG, "Loaded %s (version %u): %lu records since %lu (%lu counted before the load are dropped)",
+                 TRAFFIC_FILE, (unsigned)h.version, (unsigned long)T->records, (unsigned long)T->since,
+                 (unsigned long)lost);
     }
     free(b);
 }
@@ -400,6 +428,8 @@ bool traffic_stats_device(uint32_t ip, traffic_one_t *out)
         if (T->dev[i].ip != ip) continue;
         out->found = true;
         out->dev = T->dev[i];
+        memcpy(out->known_hour, T->known_hour[i], sizeof(out->known_hour));
+        memcpy(out->known_day, T->known_day[i], sizeof(out->known_day));
         break;
     }
     memcpy(out->hour_id, T->hour_id, sizeof(out->hour_id));
@@ -421,7 +451,6 @@ const char *traffic_stats_state(uint32_t *loaded, uint32_t *saved, uint32_t *los
 
 void traffic_stats_flush(uint32_t wait_ms)
 {
-    if (!T || !s_load_done || !T->records) return;
-    save();
-    sd_log_settle(wait_ms);
+    if (T && s_load_done && T->records) save();
+    sd_log_settle(wait_ms);             // also whatever was queued before (dgroup_flush())
 }

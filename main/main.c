@@ -41,6 +41,8 @@
 #include "pihole.h"
 #include "router_trip.h"
 #include "blocklist.h"
+#include "dest_group.h"
+#include "rdns.h"
 #include "config.h"
 #include <stdlib.h>
 #include <time.h>
@@ -218,6 +220,7 @@ void app_main(void)
     buzzer_boot();                  // boot beeps, queued to the buzzer task
     notify_init();                  // reset reason (the SD boot line uses it), incident listener
     sd_log_init();
+    dgroup_init();                  // destination groups (PSRAM); its load task waits for the card (after sd_log_init)
     crash_init();                   // last run's crash record (RTC) to SPIFFS, then to the card
     oui_init();                     // vendor database cache (the file is read later, from the card)
     ui_start();
@@ -318,6 +321,7 @@ void app_main(void)
 
     // ── Core 1 — Admin World ─────────────────────────────────────────────────
     // GeoIP, Telegram and Discord only do HTTP(S) and RAM work: stacks in PSRAM.
+    rdns_init();                    // reverse DNS for unnamed internet destinations (PSRAM task; lwIP is up)
     SPAWN_PSRAM(geoip_task,    "geoip",  STACK_GEOIP,    PRIO_GEOIP,    1);
     SPAWN_PSRAM(telegram_task, "tg",     STACK_TELEGRAM, PRIO_TELEGRAM, 1);
     SPAWN_PSRAM(discord_task,  "discord", DISCORD_TASK_STACK, PRIO_DISCORD, 1);

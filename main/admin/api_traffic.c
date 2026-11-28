@@ -10,6 +10,8 @@
 #include "discovery.h"
 #include "mikrotik.h"
 #include "geoip.h"
+#include "dest_group.h"
+#include "rdns.h"
 #include "json_esc.h"
 #include "wifi_manager.h"
 #include "lwip/sockets.h"
@@ -22,10 +24,11 @@
 #include <time.h>
 
 #define SEND_TIMEOUT_S    10
-#define TRAFFIC_JSON_MAX  (256 * 1024)  // 128 devices at up to about 600 B, 2 x 50 destinations at
-                                        // up to about 600 B, ports, 48 + 30 + 288 buckets (PSRAM)
-#define DEVICE_ROOM       (96 * 1024)   // devices stop (and "devices_cut" counts the rest) when
-                                        // less than this is left for the destinations and ports
+#define TRAFFIC_JSON_MAX  (288 * 1024)  // 128 devices at up to about 650 B, 2 x 50 destinations at
+                                        // up to about 800 B, 2 x 32 groups at up to about 400 B,
+                                        // ports, 48 + 30 + 288 buckets (PSRAM)
+#define DEVICE_ROOM       (128 * 1024)  // devices stop (and "devices_cut" counts the rest) when
+                                        // less than this is left for the destinations, groups and ports
 #define TOP_OUT           50            // destinations and ports listed per day
 #define DEST_DEVS         8             // devices named per destination
 #define QUERY_MAX         64
@@ -164,6 +167,10 @@ typedef struct {
     win_t     order[TRAFFIC_DEVICES];
     int       idx[TRAFFIC_TOP_DST];
     mikrotik_host_t host;                   // one device's router record at a time
+    // One day's destination groups (top_json()): totals over all its entries.
+    struct { uint16_t id; bool expected; char name[DGROUP_NAME_LEN]; uint64_t out, in; uint32_t dests;
+             uint8_t devs[TRAFFIC_DEVICES / 8]; } grp[DGROUP_MAX];
+    int       n_grp;
 } work_t;
 
 static work_t *work_new(void)
@@ -252,6 +259,54 @@ static int ndev(const uint8_t *devs)
     return n;
 }
 
+// ,"group":{...} or ,"group":null
+static void group_json(jb_t *j, const dgroup_hit_t *h)
+{
+    if (!h->id) { jb_fmt(j, ",\"group\":null"); return; }
+    jb_fmt(j, ",\"group\":{\"id\":%u,", (unsigned)h->id);
+    jb_kv(j, "name", h->name, sizeof(h->name));
+    jb_fmt(j, ",\"expected\":%s,\"via\":\"%s\",", h->expected ? "true" : "false", dgroup_via_key(h->via));
+    jb_kv(j, "by", h->by, sizeof(h->by));
+    jb_fmt(j, "}");
+}
+
+// A destination's name: the router's DNS cache, else Pi-hole's DNS log (the
+// name a device asked for), else reverse DNS (rdns.h; asked for here when
+// there is none yet, answered on a later refresh). Returns its source,
+// "router_dns", "pihole", "rdns" or "".
+static const char *dest_name(uint32_t ip, char *name, size_t len)
+{
+    name[0] = '\0';
+    if (mikrotik_dns_name(ip, name, len) && name[0]) return "router_dns";
+    correlate_answer_t a;
+    if (correlate_pihole_answers(0, NULL, &ip, 1, &a) && a.found && a.name[0]) {
+        strlcpy(name, a.name, len);
+        return "pihole";
+    }
+    if (rdns_name(ip, name, len)) return "rdns";
+    rdns_want(ip);
+    name[0] = '\0';
+    return "";
+}
+
+static void group_add(work_t *w, const dgroup_hit_t *h, const traffic_dst_t *d)
+{
+    int g = 0;
+    while (g < w->n_grp && w->grp[g].id != h->id) g++;
+    if (g == w->n_grp) {
+        if (w->n_grp >= DGROUP_MAX) return;
+        memset(&w->grp[g], 0, sizeof(w->grp[g]));
+        w->grp[g].id = h->id;
+        strlcpy(w->grp[g].name, h->name, sizeof(w->grp[g].name));
+        w->n_grp++;
+    }
+    w->grp[g].out += d->out;
+    w->grp[g].in += d->in;
+    w->grp[g].dests++;
+    if (h->expected) w->grp[g].expected = true;
+    for (int i = 0; i < TRAFFIC_DEVICES / 8; i++) w->grp[g].devs[i] |= d->devs[i];
+}
+
 static void top_json(jb_t *j, work_t *w, const traffic_top_t *top)
 {
     const traffic_t *t = &w->snap;
@@ -264,13 +319,17 @@ static void top_json(jb_t *j, work_t *w, const traffic_top_t *top)
         const traffic_dst_t *d = &top->dst[w->idx[k]];
         char ip[16], name[64] = "";
         ip_s(d->ip, ip, sizeof(ip));
-        mikrotik_dns_name(d->ip, name, sizeof(name));
+        const char *nsrc = dest_name(d->ip, name, sizeof(name));
+        dgroup_hit_t hit;
+        dgroup_match(d->ip, d->port, d->proto, &hit);
         geoip_info_t g;
         bool geo = geoip_lookup(d->ip, &g);
         jb_fmt(j, "%s{\"ip\":\"%s\",\"port\":%u,\"proto\":%u,\"out\":%llu,\"in\":%llu,\"flows\":%lu,\"last\":%lu,",
                k ? "," : "", ip, d->port, d->proto, (unsigned long long)d->out, (unsigned long long)d->in,
                (unsigned long)d->flows, (unsigned long)d->last);
         jb_kv(j, "name", name, sizeof(name));
+        jb_fmt(j, ",\"name_src\":\"%s\"", nsrc);
+        group_json(j, &hit);
         jb_fmt(j, ",");
         jb_kv(j, "cc", geo ? g.cc : "", sizeof(g.cc));
         jb_fmt(j, ",");
@@ -293,6 +352,28 @@ static void top_json(jb_t *j, work_t *w, const traffic_top_t *top)
         jb_fmt(j, "%s{\"port\":%u,\"proto\":%u,\"out\":%llu,\"in\":%llu,\"flows\":%lu,\"ndev\":%d}",
                k ? "," : "", p->port, p->proto, (unsigned long long)p->out, (unsigned long long)p->in,
                (unsigned long)p->flows, ndev(p->devs));
+    }
+    // Groups: over every entry of the day, not only the ones listed.
+    w->n_grp = 0;
+    for (int i = 0; i < TRAFFIC_TOP_DST; i++) {
+        const traffic_dst_t *d = &top->dst[i];
+        dgroup_hit_t hit;
+        if (d->ip && dgroup_match(d->ip, d->port, d->proto, &hit)) group_add(w, &hit, d);
+    }
+    jb_fmt(j, "],\"groups\":[");
+    for (int g = 0; g < w->n_grp; g++) {
+        jb_fmt(j, "%s{\"id\":%u,", g ? "," : "", (unsigned)w->grp[g].id);
+        jb_kv(j, "name", w->grp[g].name, sizeof(w->grp[g].name));
+        jb_fmt(j, ",\"expected\":%s,\"out\":%llu,\"in\":%llu,\"dests\":%lu,\"ndev\":%d,\"devices\":[",
+               w->grp[g].expected ? "true" : "false", (unsigned long long)w->grp[g].out,
+               (unsigned long long)w->grp[g].in, (unsigned long)w->grp[g].dests, ndev(w->grp[g].devs));
+        for (int s = 0, m = 0; s < TRAFFIC_DEVICES && m < DEST_DEVS; s++) {
+            if (!(w->grp[g].devs[s / 8] & (1u << (s % 8))) || !t->dev[s].ip) continue;
+            char dip[16];
+            ip_s(t->dev[s].ip, dip, sizeof(dip));
+            jb_fmt(j, "%s\"%s\"", m++ ? "," : "", dip);
+        }
+        jb_fmt(j, "]}");
     }
     jb_fmt(j, "]}");
 }
@@ -389,6 +470,11 @@ static void get_traffic(int sock, const char *query)
     }
     jb_fmt(&j, "],\"totals\":{\"out\":%llu,\"in\":%llu,\"devices\":%d,\"active\":%d},",
            (unsigned long long)tot_out, (unsigned long long)tot_in, used, nd);
+    rdns_stats_t rs;
+    rdns_get_stats(&rs);
+    jb_fmt(&j, "\"rdns\":{\"on\":%s,\"sent\":%lu,\"named\":%lu,\"none\":%lu,\"timeouts\":%lu,\"dropped\":%lu,\"cached\":%lu},",
+           rs.on ? "true" : "false", (unsigned long)rs.sent, (unsigned long)rs.named, (unsigned long)rs.none,
+           (unsigned long)rs.timeouts, (unsigned long)rs.dropped, (unsigned long)rs.cached);
     hours_json(&j, t->hour_id, t->cur_hour, t->lan_hour);
     jb_fmt(&j, ",");
     days_json(&j, t->day_id, t->cur_day, t->lan_day);
@@ -423,11 +509,19 @@ static void get_traffic(int sock, const char *query)
         discovery_label_for(d->ip, have_mac ? mac : NULL, label, sizeof(label));
         if (!label[0] && have_host && w->host.hostname[0]) strlcpy(label, w->host.hostname, sizeof(label));
         if (have_mac) wifi_manager_format_mac(mac, macs, sizeof(macs));
-        uint64_t no = 0, ni = 0, peak = 0;
+        int sl = w->order[k].slot;
+        uint64_t no = 0, ni = 0, peak = 0, ko = 0, ki = 0, nk = 0;
         uint32_t peak_t = 0;
+        // Bytes to expected destination groups, in the window and overnight.
+        if (hours) { for (int s = 0; s < TRAFFIC_HOURS; s++) if (w->in_win_h[s]) { ko += t->known_hour[sl][s].out; ki += t->known_hour[sl][s].in; } }
+        else       { for (int s = 0; s < TRAFFIC_DAYS; s++)  if (w->in_win_d[s]) { ko += t->known_day[sl][s].out;  ki += t->known_day[sl][s].in; } }
         for (int s = 0; s < TRAFFIC_HOURS; s++) {
             if (!w->last24[s]) continue;
-            if (w->night[s]) { no += d->hour[s].out; ni += d->hour[s].in; }
+            if (w->night[s]) {
+                no += d->hour[s].out;
+                ni += d->hour[s].in;
+                nk += t->known_hour[sl][s].out + t->known_hour[sl][s].in;
+            }
             if (d->hour[s].out > peak) { peak = d->hour[s].out; peak_t = t->hour_id[s] * 3600UL; }
         }
         uint32_t dt, dy;
@@ -444,6 +538,8 @@ static void get_traffic(int sock, const char *query)
                (unsigned long)d->pkts_in, (unsigned long)d->flows, (unsigned long)d->first,
                (unsigned long)d->last, (unsigned long)dt, (unsigned long)dy, (unsigned long long)no,
                (unsigned long long)ni, (unsigned long)peak_t, (unsigned long long)peak);
+        jb_fmt(&j, "\"known_out\":%llu,\"known_in\":%llu,\"night_known\":%llu,",
+               (unsigned long long)ko, (unsigned long long)ki, (unsigned long long)nk);
         odd_list(&j, d->odd);
         jb_fmt(&j, ",\"odd_last\":%lu}", (unsigned long)d->odd_last);
     }
@@ -491,6 +587,15 @@ static void get_device(int sock, const char *query)
                ips, (unsigned long)d->first, (unsigned long)d->last, (unsigned long long)d->out,
                (unsigned long long)d->in, (unsigned long)d->pkts_out, (unsigned long)d->pkts_in,
                (unsigned long)d->flows, (unsigned long)dt, (unsigned long)dy);
+        uint64_t kho = 0, khi = 0;              // to expected groups, last 24 h
+        for (int s = 0; s < TRAFFIC_HOURS; s++) {
+            uint32_t id = o->hour_id[s];
+            if (o->cur_hour && id && id <= o->cur_hour && o->cur_hour - id < 24) {
+                kho += o->known_hour[s].out;
+                khi += o->known_hour[s].in;
+            }
+        }
+        jb_fmt(&j, "\"known_out_24h\":%llu,\"known_in_24h\":%llu,", (unsigned long long)kho, (unsigned long long)khi);
         odd_list(&j, d->odd);
         jb_fmt(&j, ",\"odd_last\":%lu,", (unsigned long)d->odd_last);
         hours_json(&j, o->hour_id, o->cur_hour, d->hour);

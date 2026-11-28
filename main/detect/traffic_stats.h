@@ -20,7 +20,7 @@ extern "C" {
  * (the router task, with the flow table's lock held; this module has its own
  * lock, taken after it, never the other way round).
  *
- * What it keeps (one struct in PSRAM, about 230 KB):
+ * What it keeps (one struct in PSRAM, about 390 KB):
  *   - up to TRAFFIC_DEVICES devices by IPv4 (the least recently seen goes when
  *     full): bytes, packets and flows each way since first seen, hourly
  *     buckets for TRAFFIC_HOURS hours, daily (local date) for TRAFFIC_DAYS days,
@@ -30,7 +30,10 @@ extern "C" {
  *   - the LAN as a whole: the same hourly and daily buckets, plus 5-minute
  *     buckets for the last 24 h;
  *   - today's and yesterday's busiest remote addresses (TRAFFIC_TOP_DST) and
- *     remote ports (TRAFFIC_TOP_PORTS), with which device slots used each.
+ *     remote ports (TRAFFIC_TOP_PORTS), with which device slots used each;
+ *   - per device, the hourly and daily bytes to destinations in an "expected"
+ *     destination group (dest_group.h) when the record came; such records set
+ *     no unusual-port bit.
  *     Space-Saving: when a table is full a new key takes the entry with the
  *     smallest estimate (bytes plus err) and inherits that estimate as its err,
  *     so a steady talker that arrives late is not evicted at once; out and in
@@ -61,7 +64,7 @@ extern "C" {
 #define TRAFFIC_TOP_PORTS   96
 #define TRAFFIC_SAVE_S      3600
 #define TRAFFIC_FILE        "/sd/traffic.bin"
-#define TRAFFIC_VERSION     1
+#define TRAFFIC_VERSION     2               // 1: without known_hour / known_day (read, those zero)
 #define TRAFFIC_LOAD_STACK  4096            // the load helper's internal stack (FATFS read)
 #define TRAFFIC_LOAD_PRIO   2               // as the router task, which starts it
 #define TRAFFIC_LOAD_CORE   1
@@ -125,6 +128,12 @@ typedef struct {
     traffic_pair_t lan_five[TRAFFIC_FIVES];
     traffic_dev_t  dev[TRAFFIC_DEVICES];
     traffic_top_t  top[2];                  // [0] today, [1] yesterday
+    // Version 2 (lane groups): each device's bytes to destinations in an
+    // "expected" group (dest_group.h) at the time, by the same hour and day
+    // slots, so the Traffic tab's rules can leave them out. Last, so a
+    // version 1 file is this struct's start.
+    traffic_pair_t known_hour[TRAFFIC_DEVICES][TRAFFIC_HOURS];
+    traffic_pair_t known_day[TRAFFIC_DEVICES][TRAFFIC_DAYS];
 } traffic_t;
 
 // Router task, from router_flow_init(): allocate (true when there is PSRAM).
@@ -148,6 +157,7 @@ bool traffic_stats_snapshot(traffic_t *out);
 typedef struct {
     bool          found;
     traffic_dev_t dev;
+    traffic_pair_t known_hour[TRAFFIC_HOURS], known_day[TRAFFIC_DAYS];
     uint32_t      hour_id[TRAFFIC_HOURS], day_id[TRAFFIC_DAYS];
     uint32_t      cur_hour, cur_day;
 } traffic_one_t;
@@ -168,7 +178,8 @@ uint32_t traffic_stats_distinct(const uint8_t *bits);
 uint32_t traffic_stats_local_day(uint32_t t);
 
 // Before a deliberate restart (any task but the router's): queue a save and
-// wait up to wait_ms for the card writer to finish it.
+// wait up to wait_ms for the card writer to finish it, and anything queued
+// before it.
 void traffic_stats_flush(uint32_t wait_ms);
 
 #ifdef __cplusplus

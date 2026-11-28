@@ -25,6 +25,7 @@
 #include "telegram.h"
 #include "sd_log.h"
 #include "json_esc.h"
+#include "dest_group.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include "freertos/queue.h"
@@ -1202,6 +1203,30 @@ bool mikrotik_dns_name(uint32_t ip, char *name, size_t len)
     return ok;
 }
 
+int mikrotik_each_dns_name(void (*fn)(uint32_t ip, const char *name, uint32_t last, void *ctx), void *ctx)
+{
+    if (!S || !fn) return 0;
+    // A copy first: fn runs without the client's lock (128 entries, PSRAM).
+    typedef struct { uint32_t ip; char name[48]; } one_t;
+    one_t *b = heap_caps_malloc(MIKROTIK_DNS_NAMES * sizeof(*b), MALLOC_CAP_SPIRAM);
+    if (!b) return 0;
+    int k = 0;
+    if (lock(500)) {
+        // A name that fills the field may have been cut when cached (the
+        // start kept): its ending, which a rule matches, is gone.
+        for (int i = 0; i < S->n_dns && k < MIKROTIK_DNS_NAMES; i++)
+            if (S->dns[i].ip && S->dns[i].name[0] && strlen(S->dns[i].name) < sizeof(S->dns[i].name) - 1) {
+                b[k].ip = S->dns[i].ip;
+                strlcpy(b[k].name, S->dns[i].name, sizeof(b[k].name));
+                k++;
+            }
+        unlock();
+    }
+    for (int i = 0; i < k; i++) fn(b[i].ip, b[i].name, 0, ctx);
+    free(b);
+    return k;
+}
+
 static int names_missing(mt_build_t *b)
 {
     int miss = router_flow_ext_count(b->target);     // IPFIX-only destinations: names come from the same cache
@@ -1223,6 +1248,9 @@ static bool dns_cb(void *ctx, const mikrotik_row_t *r)
     if (type[0] && strcmp(type, "A")) return true;
     uint32_t ip;
     if (!parse_ip(mikrotik_row_get(r, "data"), &ip, NULL)) return true;
+    // Every A record the router resolved: destination groups' name rules may
+    // learn the address (dest_group.h; its lock is a leaf).
+    dgroup_note_name(ip, mikrotik_row_get(r, "name"), DGROUP_SRC_DNS, 0);
     bool want = false;
     for (int i = 0; i < b->n && !want; i++) want = b->d[i].external && !b->d[i].name[0] && b->d[i].ip == ip;
     for (int i = 0; i < b->n_flow && !want; i++) want = b->flow_ip[i] == ip;

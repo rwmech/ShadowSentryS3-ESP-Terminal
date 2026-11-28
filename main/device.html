@@ -195,6 +195,7 @@ tr.nolk td{background:rgba(255,59,59,.10)}
   </div>
 </main>
 <script src="/analysis.js"></script>
+<script src="/groups.js"></script>
 <script>
 // ── Helpers (as in the dashboard) ──
 // The admin server answers one request at a time: at most 2 in flight, in order.
@@ -461,7 +462,7 @@ let _intel=null,_rtTries=0,_rtLan=false;
 const RT_TRIES=5;
 const MT_STATE={off:'off',starting:'starting up',ok:'answering',unreachable:'unreachable',auth_failed:'refusing the login',
   cert_mismatch:'presenting a different certificate',http_error:'answering with an error'};
-const NAME_SRC={pihole:'Pi-hole',router_dns:'the router\'s DNS cache'};
+const NAME_SRC={pihole:'Pi-hole',router_dns:'the router\'s DNS cache',rdns:'reverse DNS (the address owner\'s own label, unverified)'};
 const SRC_NAME={conntrack:'connection table',ipfix:'flow records'};
 // Flag keys from correlate.c, worst first (r), with a short label (t) and what it means (x).
 const FLAG_INFO={
@@ -628,6 +629,12 @@ function dstTable(rows){
     dc.append(el('div','',S(x.name)||(x.external===true?'no name':'local')));
     if(x.name&&x.name_src)dc.append(el('span','sub','name from '+(NAME_SRC[x.name_src]||S(x.name_src))));
     dc.append(el('span','sub mono',S(x.ip)));
+    // Destination group (main/groups.js): its chip, or "Name this".
+    if(x.external===true&&window.ssGroups){
+      const g=el('div'),saved=()=>loadIntel(true);
+      g.append(x.group&&x.group.id?ssGroups.chip(x.group,saved):ssGroups.nameButton({ip:x.ip,port:+x.port,proto:+x.proto_num,name:x.name},saved));
+      dc.append(g);
+    }
     const pc=el('td','nw',portText(x));if(x.tcp_state)pc.append(el('span','sub',S(x.tcp_state)));
     const fc=el('td'),ch=el('div','chips');
     arr(x.flags).sort((a,b)=>flagInfo(a).r-flagInfo(b).r).forEach(k=>ch.append(flagChip(k)));
@@ -1024,7 +1031,8 @@ async function loadTraffic(){
     ['Down (received)',bytes(d.in)+', '+(+d.pkts_in||0)+' packets'],
     ['Flow records',+d.flows||0],
     ['Internet addresses','about '+(+d.dst_today||0)+' today, '+(+d.dst_yesterday||0)+' yesterday'],
-  ].concat(odd.length?[['Unusual ports',odd.join(', ')+(d.odd_last?', last '+fmt(d.odd_last):'')]]:[]));
+  ].concat(odd.length?[['Unusual ports',odd.join(', ')+(d.odd_last?', last '+fmt(d.odd_last):'')]]:[])
+   .concat(+d.known_out_24h||+d.known_in_24h?[['To expected groups',bytes(d.known_out_24h)+' up, '+bytes(d.known_in_24h)+' down in the last 24 hours (left out of "Worth a look")']]:[]));
   const h=Array.isArray(d.hours)?d.hours:[],dy=Array.isArray(d.days)?d.days:[];
   const [hb,hl]=bars2(h.map(x=>+x.out||0),h.map(x=>+x.in||0),h.map(x=>{const t=new Date((+x.t||0)*1000);return p2(t.getMonth()+1)+'-'+p2(t.getDate())+' '+p2(t.getHours())+':00';}));
   const [db,dl]=bars2(dy.map(x=>+x.out||0),dy.map(x=>+x.in||0),dy.map(x=>S(x.d).slice(5)));

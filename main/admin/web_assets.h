@@ -9,6 +9,7 @@
  *
  *   GET /device?..     the device page (main/device.html; it reads its own query)
  *   GET /analysis.js   the device analysis rules both pages load (main/analysis.js)
+ *   GET /groups.js     the destination group editor both pages load (main/groups.js)
  *   the dashboard      (main/index.html) through web_assets_dashboard(), which
  *                      admin_panel.c calls for every other GET, as upstream did
  *
@@ -18,7 +19,7 @@
  * does not accept gzip gets 406 (every browser does; use curl --compressed).
  */
 
-// GET /device or /analysis.js: answered, true. Anything else: false.
+// GET /device, /analysis.js or /groups.js: answered, true. Anything else: false.
 bool web_assets_handle(int sock, const char *req, int req_len);
 
 // The dashboard, for admin_panel.c's catch-all GET.

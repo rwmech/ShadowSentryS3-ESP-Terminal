@@ -15,6 +15,8 @@
 #include "settings.h"
 #include "describe.h"
 #include "json_esc.h"
+#include "dest_group.h"
+#include "rdns.h"
 #include "wifi_manager.h"
 #include "lwip/sockets.h"
 #include "lwip/ip4_addr.h"
@@ -26,7 +28,7 @@
 #include <time.h>
 
 #define SEND_TIMEOUT_S  10
-#define INTEL_JSON_MAX  (48 * 1024)     // 48 destinations at about 560 B (with IPFIX and the lookup), flags, identity, integrity
+#define INTEL_JSON_MAX  (56 * 1024)     // 48 destinations at about 700 B (with IPFIX, the lookup and the group), flags, identity, integrity
 #define WATCH_JSON_MAX  (12 * 1024)     // 20 checks at about 400 B
 #define QUERY_MAX       160
 
@@ -243,9 +245,14 @@ static void intel_json(jb_t *j, const correlate_t *c)
                (unsigned long)d->pkts_out, (unsigned long)d->pkts_in);
         jb_kv(j, "tcp_state", d->tcp_state, sizeof(d->tcp_state));
         jb_lit(j, ",");
-        jb_kv(j, "name", d->name, sizeof(d->name));
+        // No name from the router or Pi-hole: reverse DNS, asked for now and
+        // shown on a later refresh (rdns.h; the address owner's own label).
+        char rn[RDNS_NAME_LEN] = "";
+        bool rd = !d->name[0] && d->external && rdns_name(d->ip, rn, sizeof(rn));
+        if (!d->name[0] && d->external && !rd) rdns_want(d->ip);
+        jb_kv(j, "name", rd ? rn : d->name, rd ? sizeof(rn) : sizeof(d->name));
         jb_fmt(j, ",\"name_src\":\"%s\",\"first_seen\":%lu,\"last_seen\":%lu,",
-               d->name_src == MIKROTIK_NAME_ROUTER_DNS ? "router_dns" : d->name_src == MIKROTIK_NAME_PIHOLE ? "pihole" : "",
+               rd ? "rdns" : d->name_src == MIKROTIK_NAME_ROUTER_DNS ? "router_dns" : d->name_src == MIKROTIK_NAME_PIHOLE ? "pihole" : "",
                (unsigned long)d->first_seen, (unsigned long)d->last_seen);
         jb_kv(j, "cc", c->geo[i].cc, sizeof(c->geo[i].cc));
         jb_lit(j, ",");
@@ -258,6 +265,15 @@ static void intel_json(jb_t *j, const correlate_t *c)
         jb_lit(j, "]");
         if (d->beacon_n) jb_fmt(j, ",\"beacon\":{\"every_s\":%lu,\"times\":%u}", (unsigned long)d->beacon_s, (unsigned)d->beacon_n);
         jb_fmt(j, ",\"source\":\"%s\"", correlate_src_key(c->dsrc[i]));
+        // Destination group (dest_group.h): name, expected, how it matched.
+        dgroup_hit_t gh;
+        if (d->external && dgroup_match(d->ip, d->port, d->proto, &gh)) {
+            jb_fmt(j, ",\"group\":{\"id\":%u,", (unsigned)gh.id);
+            jb_kv(j, "name", gh.name, sizeof(gh.name));
+            jb_fmt(j, ",\"expected\":%s,\"via\":\"%s\",", gh.expected ? "true" : "false", dgroup_via_key(gh.via));
+            jb_kv(j, "by", gh.by, sizeof(gh.by));
+            jb_lit(j, "}");
+        }
         // Pi-hole's DNS log: who looked this address up (correlate.h).
         if (c->lk[i].lk) {
             jb_fmt(j, ",\"lookup\":\"%s\",\"lookup_ts\":%lu,", correlate_lookup_key(c->lk[i].lk),

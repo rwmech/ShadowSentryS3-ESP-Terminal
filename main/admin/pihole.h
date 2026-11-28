@@ -222,6 +222,12 @@ void pihole_get_status(pihole_status_t *out);
 // for one device at a time, not for the device list).
 size_t pihole_device_json(uint32_t ip, const uint8_t mac[6], char *buf, size_t cap, bool lead, bool answers);
 
+// Every address in the DNS log's answer map with its name and the time of
+// its newest answer, to fn (in batches; the map lock is not held while fn
+// runs). Names that may have been cut are left out. Returns the count. For
+// dest_group.h: a new name rule learns from the answers already seen.
+int pihole_each_answer(void (*fn)(uint32_t ip, const char *name, uint32_t last, void *ctx), void *ctx);
+
 #ifdef __cplusplus
 }
 #endif

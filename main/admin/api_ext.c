@@ -13,6 +13,7 @@
 #include "settings.h"
 #include "sd_log.h"
 #include "traffic_stats.h"
+#include "dest_group.h"
 #include "alarm.h"
 #include "buzzer.h"
 #include "ws_server.h"
@@ -748,6 +749,7 @@ static void post_reboot(int sock)
 {
     ESP_LOGW(TAG, "Reboot requested from the dashboard");
     send_204(sock);
+    dgroup_flush();                             // destination groups' learned addresses
     traffic_stats_flush(4000);                  // the Traffic tab's statistics, and the card's backlog (up to 4 s)
     sd_log_flush();                             // save the summary metrics first
     shutdown(sock, SHUT_RDWR);

@@ -490,6 +490,8 @@ tr.dv-an td{background:rgba(0,210,160,.05)!important;border-bottom:1px solid var
 .tr-flag .why{color:var(--muted);font-size:13px}
 .tr-flag a{color:var(--g);text-decoration:none;font-weight:600}
 .tr-flag a:hover{text-decoration:underline}
+.tr-flag.known{opacity:.65}
+.tr-flag.known a{color:var(--muted)}
 td.tr-port{white-space:nowrap}
 th.srt{cursor:pointer;user-select:none}
 th.srt.on{color:var(--g)}
@@ -747,6 +749,7 @@ th.srt.on{color:var(--g)}
     </div>
   </div>
   <script src="/analysis.js"></script><!-- Fork: device analysis rules, shared with /device -->
+  <script src="/groups.js"></script><!-- Fork: destination group editor, shared with /device -->
   <script>
   (function(){
     const g=id=>document.getElementById(id);
@@ -913,6 +916,16 @@ th.srt.on{color:var(--g)}
         <tbody id="tr-pbody"></tbody>
       </table></div>
     </div>
+  </div>
+  <div class="table-card">
+    <div class="table-hdr" style="flex-wrap:wrap;gap:10px"><div class="card-title">Destination groups</div>
+      <span class="muted" style="font-size:.7rem" id="tr-gnote"></span>
+      <button class="btn" type="button" style="margin-left:auto" onclick="window.ssGroups&&ssGroups.open({onSaved:loadTraffic})">New group</button></div>
+    <div class="note">Names for internet services, by address or range, DNS name ending or port. An expected group is left out of "Worth a look". A DNS name ending learns the service's new addresses from the lookups Pi-hole and the router see. Totals are for the day chosen under Top destinations.</div>
+    <div class="tbl-wrap"><table>
+      <thead><tr><th>Group</th><th>Rules</th><th class="num">Learned</th><th class="num">Up</th><th class="num">Down</th><th>Devices</th></tr></thead>
+      <tbody id="tr-gbody"></tbody>
+    </table></div>
   </div>
 </main>
 
@@ -1889,7 +1902,7 @@ const TR_UPLOAD_MIN=1048576, TR_UPLOAD_RATIO=4;   // the device page's upload ru
 const TR_NIGHT_MIN=50*1048576;                     // 00:00-06:00 bytes worth a mention
 const TR_FANOUT=200;                               // distinct internet addresses in a day worth a mention
 const PROTO={1:'ICMP',6:'TCP',17:'UDP',47:'GRE',50:'ESP',58:'ICMPv6'};
-let _tr=null,_trSort='tot';
+let _tr=null,_trSort='tot',_trGroups=null;
 const bytes=n=>{n=+n||0;const u=['B','KB','MB','GB','TB'];let i=0;while(n>=1024&&i<u.length-1){n/=1024;i++;}return(i?n.toFixed(n<10?2:n<100?1:0):n)+' '+u[i];};
 const portName=(p,pr)=>(PROTO[pr]||('proto '+pr))+(pr===6||pr===17?' '+p:'');
 const p2=n=>String(n).padStart(2,'0');
@@ -1918,7 +1931,10 @@ async function loadTraffic(){
     $('tr-cards').replaceChildren(failBox('Traffic statistics are off: they come from the router\'s flow export (ROUTER_IPFIX_ENABLE, tools\\routeros\\flow.rsc)'));
     return;
   }
-  _tr=d;renderTraffic();
+  _tr=d;
+  _trGroups=window.ssGroups?await ssGroups.load(true):null;
+  if(seq!==_trSeq)return;
+  renderTraffic();
 }
 function trDev(x){
   const o=+x.out||0,i=+x.in||0;
@@ -1960,18 +1976,23 @@ function renderTraffic(){
   // Worth a look: each device with the rules it matched.
   const odd=new Map((d.odd_ports||[]).map(p=>[+p.port,S(p.what)]));
   const flags=[];
+  // Traffic to expected destination groups is left out (known_*: counted on
+  // the board as it came). A device that matched only with it is listed as known.
+  const expBy=trExpectedByDevice();
   for(const x of devs){
-    const why=[];
-    if(x.o>=TR_UPLOAD_MIN&&x.o>=TR_UPLOAD_RATIO*x.i)why.push('Sent '+bytes(x.o)+', received '+bytes(x.i)+': at least '+TR_UPLOAD_RATIO+' times as much out as in');
-    if(x.night>=TR_NIGHT_MIN)why.push(bytes(x.night)+' between 00:00 and 06:00 in the last 24 hours');
+    const why=[],ko=+x.known_out||0,ki=+x.known_in||0,o=Math.max(0,x.o-ko),i=Math.max(0,x.i-ki),night=Math.max(0,x.night-(+x.night_known||0));
+    if(o>=TR_UPLOAD_MIN&&o>=TR_UPLOAD_RATIO*i)why.push('Sent '+bytes(o)+', received '+bytes(i)+': at least '+TR_UPLOAD_RATIO+' times as much out as in'+(ko||ki?' (not counting expected groups)':''));
+    if(night>=TR_NIGHT_MIN)why.push(bytes(night)+' between 00:00 and 06:00 in the last 24 hours');
     if((x.odd||[]).length)why.push('Used port '+x.odd.map(p=>p+(odd.get(+p)?' ('+odd.get(+p)+')':'')).join(', ')+(x.odd_last?', last '+fmt(x.odd_last):''));
     if(x.dst>=TR_FANOUT)why.push('About '+x.dst+' different internet addresses today');
     if(why.length)flags.push([x,why]);
+    else if((ko||ki)&&((x.o>=TR_UPLOAD_MIN&&x.o>=TR_UPLOAD_RATIO*x.i)||x.night>=TR_NIGHT_MIN))
+      flags.push([x,['Known: '+bytes(ko)+' up, '+bytes(ki)+' down to expected groups'+(expBy.get(x.ip)?' ('+[...expBy.get(x.ip)].join(', ')+')':'')+'; nothing else matched'],true]);
   }
-  flags.sort((a,b)=>b[1].length-a[1].length||b[0].tot-a[0].tot);
-  $('tr-flags-note').textContent='Rules: at least '+bytes(TR_UPLOAD_MIN)+' up and '+TR_UPLOAD_RATIO+' times what came back; '+bytes(TR_NIGHT_MIN)+' or more overnight; an unusual port ('+[...odd.keys()].join(', ')+'); '+TR_FANOUT+' or more internet addresses in a day.';
-  $('tr-flags').replaceChildren(...(flags.length?flags.map(([x,why])=>{
-    const r=el('div','tr-flag'),a=el('a','',trName(x)+(x.label?' ('+x.ip+')':''));a.href=devPageUrl(x);a.target='_blank';a.rel='noopener';
+  flags.sort((a,b)=>(!!a[2])-(!!b[2])||b[1].length-a[1].length||b[0].tot-a[0].tot);
+  $('tr-flags-note').textContent='Rules: at least '+bytes(TR_UPLOAD_MIN)+' up and '+TR_UPLOAD_RATIO+' times what came back; '+bytes(TR_NIGHT_MIN)+' or more overnight; an unusual port ('+[...odd.keys()].join(', ')+'); '+TR_FANOUT+' or more internet addresses in a day. Traffic to expected destination groups does not count.';
+  $('tr-flags').replaceChildren(...(flags.length?flags.map(([x,why,known])=>{
+    const r=el('div','tr-flag'+(known?' known':'')),a=el('a','',trName(x)+(x.label?' ('+x.ip+')':''));a.href=devPageUrl(x);a.target='_blank';a.rel='noopener';
     r.append(a,...why.map(w=>el('div','why',w)));return r;
   }):[el('div','tsub','Nothing in the window matched')]));
 
@@ -2005,14 +2026,44 @@ function renderTops(){
   if(!ds.length)emptyRow(tb,5,'Nothing yet');
   else tb.replaceChildren(...ds.map(x=>{
     const tr=el('tr'),c=td(x.name||x.ip),devs=x.devices||[],more=(+x.ndev||0)-devs.length;
-    if(x.name)c.append(el('div','dev-sub',x.ip));
+    if(x.name)c.append(el('div','dev-sub',x.ip+(x.name_src==='pihole'?', name from Pi-hole':x.name_src==='router_dns'?', name from the router':x.name_src==='rdns'?', reverse DNS (the address owner\'s own label)':'')));
     if(x.org||x.cc)c.append(el('div','dev-sub',[x.org,x.cc].filter(Boolean).join(', ')));
+    if(window.ssGroups){const g=el('div');g.append(x.group&&x.group.id?ssGroups.chip(x.group,loadTraffic):ssGroups.nameButton({ip:x.ip,port:+x.port,proto:+x.proto,name:x.name},loadTraffic));c.append(g);}
     tr.append(c,td(portName(+x.port,+x.proto),'tr-port'),td(bytes(x.out),'num'),td(bytes(x.in),'num'),td(devs.join(', ')+(more>0?' and '+more+' more':'')));
     return tr;
   }));
+  renderGroups(day);
   if(!ps.length)emptyRow(pb,5,'Nothing yet');
   else pb.replaceChildren(...ps.map(x=>{
     const tr=el('tr');tr.append(td(portName(+x.port,+x.proto),'tr-port'),td(bytes(x.out),'num'),td(bytes(x.in),'num'),td(x.flows,'num'),td(x.ndev,'num'));return tr;
+  }));
+}
+
+// Expected group names per device IP, from both days' group totals.
+function trExpectedByDevice(){
+  const m=new Map();
+  for(const k of ['today','yesterday'])for(const g of ((_tr&&_tr[k])||{}).groups||[]){
+    if(!g.expected)continue;
+    for(const ip of g.devices||[]){if(!m.has(ip))m.set(ip,new Set());m.get(ip).add(S(g.name));}
+  }
+  return m;
+}
+function renderGroups(day){
+  const tb=$('tr-gbody'),defs=(_trGroups&&_trGroups.groups)||[],tot=new Map(((day&&day.groups)||[]).map(g=>[+g.id,g]));
+  $('tr-gnote').textContent=!window.ssGroups?'groups.js did not load':!_trGroups?'this firmware has no destination groups':
+    defs.length+' of '+(_trGroups.max||0)+' groups, '+(_trGroups.rules_used||0)+' of '+(_trGroups.rules_max||0)+' rules'+
+    (_trGroups.state==='loading'?', still loading from the card':_trGroups.state==='no_card'?', no card: kept until the next restart':'');
+  if(!defs.length){emptyRow(tb,6,'No groups yet: "Name this" on a destination, or New group');return;}
+  const rows=defs.slice().sort((a,b)=>{const x=tot.get(+a.id),y=tot.get(+b.id);return((y?+y.out+ +y.in:0)-(x?+x.out+ +x.in:0))||S(a.name).localeCompare(S(b.name));});
+  tb.replaceChildren(...rows.map(g=>{
+    const t=tot.get(+g.id),tr=el('tr','go'),c=td('');
+    c.append(ssGroups.chip({id:g.id,name:g.name,expected:g.expected,via:''},loadTraffic));
+    if(g.note)c.append(el('div','dev-sub',g.note));
+    const devs=t?(t.devices||[]):[],more=t?(+t.ndev||0)-devs.length:0;
+    tr.append(c,td((g.rules||[]).map(ssGroups.ruleText).join('; ')||'-'),td(+g.learned||'-','num'),
+      td(t?bytes(t.out):'-','num'),td(t?bytes(t.in):'-','num'),td(devs.join(', ')+(more>0?' and '+more+' more':'')));
+    goRow(tr,'Edit the group '+S(g.name),()=>ssGroups.open({groupId:g.id,onSaved:loadTraffic}));
+    return tr;
   }));
 }
 

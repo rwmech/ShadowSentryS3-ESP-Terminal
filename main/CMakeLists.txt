@@ -19,6 +19,8 @@
 #   detect/router_trip.c    - router syslog copied off the Wi-Fi input, router tripwires 55-21..27
 #   detect/router_flow.c    - IPFIX / NetFlow v9 collector for the router's traffic-flow
 #   detect/traffic_stats.c  - per-device traffic totals and histograms from those flows
+#   detect/dest_group.c     - destination groups: names and "expected" for internet services
+#   detect/rdns.c           - reverse DNS (PTR) for unnamed internet destinations
 #   admin/blocklist.c       - block list the router pulls (/routeros/block.txt), never-block list
 #   admin/mikrotik.c        - MikroTik RouterOS REST client, read only (Core 1)
 #   storage/oui.c           - MAC vendor database on the microSD card (tools/make_oui.py)
@@ -41,7 +43,8 @@
 # gzip-compressed instead, from gz/ (written by tools/gzip_assets.py, run here
 # at configure time and by PlatformIO as a pre: script), and served by
 # admin/web_assets.c with Content-Encoding: gzip.
-#     _binary_index_html_gz_start / _end, _binary_device_html_gz_*, _binary_analysis_js_gz_*
+#     _binary_index_html_gz_start / _end, _binary_device_html_gz_*, _binary_analysis_js_gz_*,
+#     _binary_groups_js_gz_* (lane groups: the destination group editor)
 idf_build_get_property(ss_python PYTHON)
 if(NOT ss_python)
     set(ss_python python)
@@ -62,7 +65,7 @@ if(NOT ss_build_id_result EQUAL 0)
 endif()
 set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
     "${CMAKE_CURRENT_LIST_DIR}/index.html" "${CMAKE_CURRENT_LIST_DIR}/device.html"
-    "${CMAKE_CURRENT_LIST_DIR}/analysis.js")
+    "${CMAKE_CURRENT_LIST_DIR}/analysis.js" "${CMAKE_CURRENT_LIST_DIR}/groups.js")
 
 idf_component_register(
     SRCS
@@ -122,10 +125,13 @@ idf_component_register(
         "admin/mikrotik_watch.c"
         "admin/api_mikrotik.c"
         "admin/api_traffic.c"
+        "admin/api_groups.c"
         "detect/correlate.c"
         "detect/router_trip.c"
         "detect/router_flow.c"
         "detect/traffic_stats.c"
+        "detect/dest_group.c"
+        "detect/rdns.c"
         "admin/blocklist.c"
         "admin/api_block.c"
         "storage/oui.c"
@@ -149,6 +155,7 @@ idf_component_register(
         "gz/index.html.gz"   # dashboard, gzip (web_assets.c)
         "gz/device.html.gz"  # device page, gzip (web_assets.c)
         "gz/analysis.js.gz"  # device analysis rules for both pages, gzip (web_assets.c)
+        "gz/groups.js.gz"    # destination group editor for both pages, gzip (web_assets.c)
         "../docs/mockups/shadowsentry-logo-200.png"  # built-in panel logo, PNG (ui/ui_logo.c)
 
     REQUIRES
