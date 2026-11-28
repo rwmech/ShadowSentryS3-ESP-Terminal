@@ -3,7 +3,7 @@
 // at GET /groups.js (main/admin/web_assets.c). Fork addition (lane groups),
 // Robert Mech.
 //
-// A group names an internet service ("CrashPlan backup") by address or range,
+// A group names an internet service ("Offsite backup") by address or range,
 // DNS name ending, or port, and can mark it expected (left out of the Traffic
 // tab's "Worth a look"). The board keeps them (GET/POST /api/groups,
 // main/detect/dest_group.h). Every value goes in with textContent.
@@ -103,14 +103,14 @@ window.ssGroups=(function(){
     if(r.kind==='port'){pr.value=S(+r.proto||0);pn.value=S(r.port||'');}
     else v.value=r.kind==='name'?S(r.suffix):S(r.ip)+(r.prefix&&+r.prefix!==32?'/'+r.prefix:'');
     const show=()=>{const port=k.value==='port';v.hidden=port;pr.hidden=!port;pn.hidden=!port;
-      v.placeholder=k.value==='name'?'code42.com':'162.222.43.0/24';row._changed&&row._changed();};
+      v.placeholder=k.value==='name'?'example.com':'203.0.113.0/24';row._changed&&row._changed();};
     k.onchange=show;pr.onchange=()=>row._changed&&row._changed();
     x.onclick=()=>{const p=row.parentNode;row.remove();p&&p._changed&&p._changed();};
     row.append(k,v,pr,pn,x);show();
     row._get=()=>{
       if(k.value==='port'){const p=+pn.value;if(!(p>=1&&p<=65535))throw 'A port is 1 to 65535';return{kind:'port',proto:+pr.value,port:p};}
       const t=v.value.trim();
-      if(k.value==='name'){if(!t)throw 'Enter a name ending, like code42.com';return{kind:'name',suffix:t};}
+      if(k.value==='name'){if(!t)throw 'Enter a name ending, like example.com';return{kind:'name',suffix:t};}
       const m=/^(\d{1,3}(?:\.\d{1,3}){3})(?:\/(\d{1,2}))?$/.exec(t);
       if(!m)throw 'An address is a.b.c.d, a range a.b.c.0/24';
       return{kind:'addr',ip:m[1],prefix:m[2]===undefined?32:+m[2]};
@@ -144,7 +144,7 @@ window.ssGroups=(function(){
      for(const g of groups){const x=el('option','',S(g.name)+(g.expected?' (expected)':''));x.value=S(g.id);pick.append(x);}}
     pickL.append(pick);
     const name=el('input'),note=el('input'),nameL=el('label','','Name'),noteL=el('label','','Note (optional)');
-    name.type='text';name.maxLength=32;name.placeholder='CrashPlan backup';note.type='text';note.maxLength=80;
+    name.type='text';name.maxLength=32;name.placeholder='Offsite backup';note.type='text';note.maxLength=80;
     nameL.append(name);noteL.append(note);
     const expL=el('label','sg-chk'),exp=el('input');exp.type='checkbox';
     expL.append(exp,el('span','','Expected traffic: leave it out of the Traffic tab\'s "Worth a look" (big uploads, overnight, unusual ports)'));

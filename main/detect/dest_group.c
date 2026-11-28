@@ -467,7 +467,7 @@ static bool rule_ok(const dgroup_rule_t *in, dgroup_rule_t *out, char *why, size
     case DGROUP_RULE_NAME:
         strlcpy(out->suffix, in->suffix, sizeof(out->suffix));
         if (!dgroup_suffix_norm(out->suffix)) {
-            snprintf(why, len, "a name ending is two labels or more of letters, digits and '-' (like code42.com)");
+            snprintf(why, len, "a name ending is two labels or more of letters, digits and '-' (like example.com)");
             return false;
         }
         return true;

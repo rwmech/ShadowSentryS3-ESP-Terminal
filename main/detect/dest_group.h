@@ -12,14 +12,14 @@ extern "C" {
  *
  * Rob, 2026-11-28: "add the ability to 'name' or do an rdns lookup and then
  * link to a name", "we still need to have the ability to assign to a group,
- * as the IP may change" (the Traffic tab flagged his CrashPlan backup to
- * 162.222.43.67 TCP 4287 as an upload).
+ * as the IP may change" (the Traffic tab flagged his offsite backup service
+ * as an upload).
  *
- * A group is a name ("CrashPlan backup"), a note and an "expected" switch,
+ * A group is a name ("Offsite backup"), a note and an "expected" switch,
  * with match rules (DGROUP_RULE_MAX across all groups):
  *   addr  an address or range, a.b.c.d/16..32
- *   name  a DNS name ending ("code42.com" matches code42.com and
- *         anything.code42.com, at a label boundary, any case)
+ *   name  a DNS name ending ("example.com" matches example.com and
+ *         anything.example.com, at a label boundary, any case)
  *   port  a remote port, TCP, UDP or either
  * A destination is matched in this order: an address rule (the longest
  * prefix), an address a name rule learned from a DNS lookup, a port rule,
@@ -32,7 +32,7 @@ extern "C" {
  * (DGROUP_LEARN_MAX addresses, the stalest go first).
  *
  * Trust: the owner of an address writes its reverse DNS name, so an attacker
- * can make it read "backup.code42.com". An address learned only from reverse
+ * can make it read "backup.example.com". An address learned only from reverse
  * DNS carries the group's name but is never "expected"; only a forward lookup
  * (a device asked Pi-hole, or the router resolved it) can make it so. A port
  * rule in an expected group marks every address on that port expected: the
